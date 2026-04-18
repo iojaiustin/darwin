@@ -8,25 +8,25 @@
 #include <mutex>
 #include <atomic>
 #include <iomanip>
-
-// POSIX / Linux headers (replaces windows.h)
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <signal.h>
-#include <limits.h>     // PATH_MAX (replaces MAX_PATH)
+#include <limits.h>
 
 #include "mutate.hpp"
 #include "seed_scanner.hpp"
 #include "seed_gen.hpp"
+#include "fuzzer_lin.hpp"
 
 using namespace std;
 
 std::mutex cout_mtx;
 std::atomic<long long> global_iterations(0);
 
-static const char* METHOD_NAMES[] = {
+const char* METHOD_NAMES[] = {
     "surgery",
     "havoc",
     "chaos",
@@ -41,7 +41,7 @@ static const char* METHOD_NAMES[] = {
     "interest_value",
     "extension_seed"
 };
-static const int NUM_METHODS = 13;
+const int NUM_METHODS = 13;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // run_target_linux — replaces run_target_windows
@@ -54,6 +54,7 @@ static const int NUM_METHODS = 13;
 //   • A process is considered "crashed" if it was killed by a signal
 //     (SIGSEGV, SIGABRT, SIGBUS, etc.) — equivalent to exitCode >= 0xC0000000
 // ─────────────────────────────────────────────────────────────────────────────
+
 bool run_target_linux(const string& target, const string& input_file) {
     pid_t pid = fork();
 

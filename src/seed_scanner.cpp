@@ -1,4 +1,6 @@
 #include "seed_scanner.hpp"
+#include <fstream>
+#include <iostream>
 #include <sstream>
 #include <iomanip>
 
@@ -18,7 +20,6 @@ std::vector<Chunk> scanner::analyze(const std::vector<uint8_t>& buffer){
         c.type = type;
         if(start + length <= buffer.size()) {
             c.data = const_cast<uint8_t*>(&buffer[start]);
-            // ascii_data: for text zones use the raw string, otherwise hex dump
             if(type == ZoneType::TEXT) {
                 c.ascii_data = std::string(reinterpret_cast<char*>(c.data), length);
             } 
@@ -34,7 +35,6 @@ std::vector<Chunk> scanner::analyze(const std::vector<uint8_t>& buffer){
         return c;
     };
 
-    //Assuming the first 4 bytes are the header of the target binary
     zones.push_back(make_chunk(0, std::min(size_t(4), buffer.size()), ZoneType::HEADER));
 
     for(size_t i = zones[0].length; i < buffer.size(); ) {
@@ -96,4 +96,3 @@ std::vector<uint8_t> scanner::load_target(const std::string& filename){
     input.read(reinterpret_cast<char*>(buffer.data()), size);
     return buffer;
 }
-
