@@ -8,25 +8,42 @@
 #include <mutex>
 #include <atomic>
 #include <iomanip>
+<<<<<<< HEAD
 #include <unistd.h>
 #include <fcntl.h>
+=======
+
+// POSIX / Linux headers (replaces windows.h)
+#include <unistd.h>
+>>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <signal.h>
+<<<<<<< HEAD
 #include <limits.h>
+=======
+#include <limits.h>     // PATH_MAX (replaces MAX_PATH)
+>>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 
 #include "mutate.hpp"
 #include "seed_scanner.hpp"
 #include "seed_gen.hpp"
+<<<<<<< HEAD
 #include "fuzzer_lin.hpp"
+=======
+>>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 
 using namespace std;
 
 std::mutex cout_mtx;
 std::atomic<long long> global_iterations(0);
 
+<<<<<<< HEAD
 const char* METHOD_NAMES[] = {
+=======
+static const char* METHOD_NAMES[] = {
+>>>>>>> d5aed96fda2996d16132460399f7375ca034e985
     "surgery",
     "havoc",
     "chaos",
@@ -41,7 +58,11 @@ const char* METHOD_NAMES[] = {
     "interest_value",
     "extension_seed"
 };
+<<<<<<< HEAD
 const int NUM_METHODS = 13;
+=======
+static const int NUM_METHODS = 13;
+>>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 
 // ─────────────────────────────────────────────────────────────────────────────
 // run_target_linux — replaces run_target_windows
@@ -54,7 +75,10 @@ const int NUM_METHODS = 13;
 //   • A process is considered "crashed" if it was killed by a signal
 //     (SIGSEGV, SIGABRT, SIGBUS, etc.) — equivalent to exitCode >= 0xC0000000
 // ─────────────────────────────────────────────────────────────────────────────
+<<<<<<< HEAD
 
+=======
+>>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 bool run_target_linux(const string& target, const string& input_file) {
     pid_t pid = fork();
 
