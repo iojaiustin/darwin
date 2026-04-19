@@ -11,10 +11,7 @@
 #include "mutate.hpp"
 #include "seed_scanner.hpp"
 #include "seed_gen.hpp"
-<<<<<<< HEAD
 #include "fuzzer_win.hpp"
-=======
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 
 using namespace std;
 
@@ -68,11 +65,7 @@ bool run_target_windows(const string& target, const string& input_file) {
 }
 
 void fuzzer_worker(int id, string target_exe, vector<uint8_t> base_buffer, vector<Chunk> base_zones, string working_dir) {
-<<<<<<< HEAD
     generator gen;
-=======
-        generator gen;
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
     string thread_input = working_dir + "input_t" + to_string(id) + ".bin";
     srand((unsigned int)(time(NULL) + id * 1337));
 
@@ -90,11 +83,7 @@ void fuzzer_worker(int id, string target_exe, vector<uint8_t> base_buffer, vecto
 
         int method = rand() % NUM_METHODS;
 
-<<<<<<< HEAD
         // Pass 'zones' s(pointing into current) not 'base_zones'
-=======
-        // Pass 'zones' (pointing into current) not 'base_zones'
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
         switch (method) {
             case 0:  gen.generate_surgery_seed(current, zones);           break;
             case 1:  gen.generate_havoc_seed(current, zones);             break;

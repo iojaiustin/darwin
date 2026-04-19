@@ -11,10 +11,7 @@
 #include "mutate.hpp"
 #include "seed_scanner.hpp"
 #include "seed_gen.hpp"
-<<<<<<< HEAD
 #include "fuzzer.hpp"
-=======
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 
 using namespace std;
 
@@ -22,11 +19,7 @@ std::mutex cout_mtx;
 std::atomic<long long> global_iterations(0);
 
 // Names matching exactly the functions in seed_gen.cpp — used in stats display
-<<<<<<< HEAD
 const char* METHOD_NAMES[] = {
-=======
-static const char* METHOD_NAMES[] = {
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
     "surgery",
     "havoc",
     "chaos",
@@ -41,11 +34,7 @@ static const char* METHOD_NAMES[] = {
     "interest_value",
     "extension_seed"
 };
-<<<<<<< HEAD
 const int NUM_METHODS = 13;
-=======
-static const int NUM_METHODS = 13;
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 
 bool run_target_windows(const string& target, const string& input_file) {
     STARTUPINFOA si;

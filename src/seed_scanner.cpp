@@ -1,9 +1,6 @@
 #include "seed_scanner.hpp"
-<<<<<<< HEAD
 #include <fstream>
 #include <iostream>
-=======
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 #include <sstream>
 #include <iomanip>
 
@@ -23,10 +20,6 @@ std::vector<Chunk> scanner::analyze(const std::vector<uint8_t>& buffer){
         c.type = type;
         if(start + length <= buffer.size()) {
             c.data = const_cast<uint8_t*>(&buffer[start]);
-<<<<<<< HEAD
-=======
-            // ascii_data: for text zones use the raw string, otherwise hex dump
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
             if(type == ZoneType::TEXT) {
                 c.ascii_data = std::string(reinterpret_cast<char*>(c.data), length);
             } 
@@ -42,10 +35,6 @@ std::vector<Chunk> scanner::analyze(const std::vector<uint8_t>& buffer){
         return c;
     };
 
-<<<<<<< HEAD
-=======
-    //Assuming the first 4 bytes are the header of the target binary
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
     zones.push_back(make_chunk(0, std::min(size_t(4), buffer.size()), ZoneType::HEADER));
 
     for(size_t i = zones[0].length; i < buffer.size(); ) {
@@ -107,7 +96,3 @@ std::vector<uint8_t> scanner::load_target(const std::string& filename){
     input.read(reinterpret_cast<char*>(buffer.data()), size);
     return buffer;
 }
-<<<<<<< HEAD
-=======
-
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985

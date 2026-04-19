@@ -1,8 +1,5 @@
 #include "mutate.hpp"
-<<<<<<< HEAD
 #include <cstring>
-=======
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 
 using namespace std;
 
@@ -43,15 +40,9 @@ void mutator::trigger_overflow(Chunk& zone) {
 void mutator::mutate_interest_8(Chunk& zone) {
     if (!zone.data || zone.length == 0) return;
     static const uint8_t interesting_8[] = {
-<<<<<<< HEAD
         0x00, 0xFF, 0x7F, 0x80,
         0x58,                 
         0x25, 0x41, 0x21 
-=======
-        0x00, 0xFF, 0x7F, 0x80, // Valori limita
-        0x58,                   // 'X' pentru victima noastra
-        0x25, 0x41, 0x21        // '%', 'A', '!'
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
     };
 
     size_t index = uniform_int_distribution<size_t>(0, zone.length - 1)(gen);
@@ -225,12 +216,12 @@ void mutator::format_string(Chunk& zone, size_t& dictionary_index){
         "%p %p %p %p" //mai adauga
     };
 
-    const std::string& payload = payloads[dictionary_index];
+    const std::string& payload = payloads[dictionary_index % payloads.size()];
 
     size_t copy_len = std::min(zone.length, payload.length());
     memcpy(zone.data, payload.c_str(), copy_len);
 
-    dictionary_index = (dictionary_index + 1) % payload.size();
+    dictionary_index = (dictionary_index + 1) % payloads.size();
 }
 
 void mutator::null_injection(Chunk& zone){

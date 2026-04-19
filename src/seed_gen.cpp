@@ -1,9 +1,6 @@
 #include "seed_gen.hpp"
-<<<<<<< HEAD
 #include <sstream>
 #include <iomanip>
-=======
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 
 std::string generator::bytes_to_hex(const std::vector<uint8_t>& buffer, size_t start, size_t len) {
     std::ostringstream oss;
@@ -173,24 +170,12 @@ void generator::generate_interest_value_seed(std::vector<uint8_t>& buffer, std::
     mutator m;
 
     for (auto& zone : zones) {
-<<<<<<< HEAD
         if (zone.start + zone.length <= buffer.size()) {
             zone.data = &buffer[zone.start];
         } else {
             continue;
         }
 
-=======
-        // Actualizăm pointerul de date pentru zona curentă în noul buffer
-        if (zone.start + zone.length <= buffer.size()) {
-            zone.data = &buffer[zone.start];
-        } else {
-            continue; // Siguranță în cazul în care buffer-ul a fost micșorat anterior
-        }
-
-        // Aplicăm valori interesante în zonele care pot conține logică (Text sau Date brute)
-        // Nu atingem de obicei HEADER-ul în acest mod pentru a nu opri execuția prea devreme
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
         if (zone.type == ZoneType::TEXT || zone.type == ZoneType::DATA) {
             // Putem adăuga o probabilitate, să nu injectăm în TOATE zonele deodată
             if (rand() % 10 < 4) { 
@@ -203,10 +188,6 @@ void generator::generate_interest_value_seed(std::vector<uint8_t>& buffer, std::
 void generator::generate_extension_seed(std::vector<uint8_t>& buffer, const std::vector<Chunk>& zones) {
     for (const auto& zone : zones) {
         if (zone.type == ZoneType::TEXT) {
-<<<<<<< HEAD
-=======
-            // Append 16 'A' bytes right after the text zone
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
             size_t insert_pos = zone.start + zone.length;
             std::vector<uint8_t> padding(16, 0xFF); // 'A' * 16
             buffer.insert(buffer.begin() + insert_pos, 

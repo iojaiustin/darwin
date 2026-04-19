@@ -8,42 +8,26 @@
 #include <mutex>
 #include <atomic>
 #include <iomanip>
-<<<<<<< HEAD
 #include <unistd.h>
 #include <fcntl.h>
-=======
-
-// POSIX / Linux headers (replaces windows.h)
-#include <unistd.h>
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <signal.h>
-<<<<<<< HEAD
 #include <limits.h>
-=======
-#include <limits.h>     // PATH_MAX (replaces MAX_PATH)
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 
 #include "mutate.hpp"
 #include "seed_scanner.hpp"
 #include "seed_gen.hpp"
-<<<<<<< HEAD
 #include "fuzzer_lin.hpp"
-=======
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 
 using namespace std;
 
+int crashes = 0;
 std::mutex cout_mtx;
 std::atomic<long long> global_iterations(0);
 
-<<<<<<< HEAD
 const char* METHOD_NAMES[] = {
-=======
-static const char* METHOD_NAMES[] = {
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
     "surgery",
     "havoc",
     "chaos",
@@ -58,11 +42,7 @@ static const char* METHOD_NAMES[] = {
     "interest_value",
     "extension_seed"
 };
-<<<<<<< HEAD
 const int NUM_METHODS = 13;
-=======
-static const int NUM_METHODS = 13;
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 
 // ─────────────────────────────────────────────────────────────────────────────
 // run_target_linux — replaces run_target_windows
@@ -75,10 +55,6 @@ static const int NUM_METHODS = 13;
 //   • A process is considered "crashed" if it was killed by a signal
 //     (SIGSEGV, SIGABRT, SIGBUS, etc.) — equivalent to exitCode >= 0xC0000000
 // ─────────────────────────────────────────────────────────────────────────────
-<<<<<<< HEAD
-
-=======
->>>>>>> d5aed96fda2996d16132460399f7375ca034e985
 bool run_target_linux(const string& target, const string& input_file) {
     pid_t pid = fork();
 
@@ -88,9 +64,6 @@ bool run_target_linux(const string& target, const string& input_file) {
     }
 
     if (pid == 0) {
-        // ── Child process ──────────────────────────────────────────────────
-        // Redirect stdout/stderr to /dev/null so target output doesn't pollute
-        // the fuzzer console. Remove these lines if you want to see target output.
         int devnull = open("/dev/null", O_WRONLY);
         if (devnull >= 0) {
             dup2(devnull, STDOUT_FILENO);
@@ -99,7 +72,7 @@ bool run_target_linux(const string& target, const string& input_file) {
         }
 
         // execvp replaces the child image with the target binary.
-        // argv: { target, input_file, NULL }
+        // argv: { target, "info", input_file, NULL }
         const char* args[] = { target.c_str(), input_file.c_str(), nullptr };
         execvp(target.c_str(), const_cast<char* const*>(args));
 
@@ -221,15 +194,19 @@ void fuzzer_worker(int id, string target_exe, vector<uint8_t> base_buffer,
         }
 
         if (!run_target_linux(target_exe, thread_input)) {
+            crashes++;
+            
             lock_guard<mutex> lock(cout_mtx);
-            cout << "\n[!!!] CRASH found by Thread " << id
-                 << " after " << iters << " total iterations!" << endl;
-            cout << "[+] Strategy that found it: " << METHOD_NAMES[method] << endl;
-            cout << "[+] Saving crash to crash_DETECTED.bin" << endl;
+            cout << "\n[!] CRASH found by Thread " << id
+                 << " after " << iters << " total iterations." << endl;
+            cout << "   [+] Strategy that found it: " << METHOD_NAMES[method] << endl;
+            cout << "   [+] Saving crash to /crashes" << endl;
 
-            // CopyFileA → standard ifstream/ofstream copy on Linux
             ifstream src(thread_input, ios::binary);
-            ofstream dst("crash_DETECTED.bin", ios::binary);
+            string save_path = "../crashes/";
+            string crash_name = "crash_" + to_string(crashes) + ".bin";
+            save_path += crash_name;
+            ofstream dst(save_path, ios::binary);
             dst << src.rdbuf();
             src.close();
             dst.close();
