@@ -244,6 +244,8 @@ void mutator::null_injection(Chunk& zone){
 
 void mutator::block_trimming(std::vector<uint8_t>& buffer, Chunk& zone) {
     if (buffer.empty() || zone.length == 0) return;
+    // The erase range must lie inside the buffer; a stale zone would run past end.
+    if (zone.start + zone.length > buffer.size()) return;
     uniform_int_distribution<> dist(1, zone.length);
     size_t trim_len = dist(gen);
 
@@ -255,6 +257,8 @@ void mutator::block_trimming(std::vector<uint8_t>& buffer, Chunk& zone) {
 
 void mutator::block_cloning(std::vector<uint8_t>& buffer, Chunk& zone) {
     if (buffer.empty() || zone.length == 0) return;
+    // The source fragment must lie inside the buffer; a stale zone would read past end.
+    if (zone.start + zone.length > buffer.size()) return;
 
     uniform_int_distribution<> len_dist(1, zone.length);
     size_t clone_len = len_dist(gen);
