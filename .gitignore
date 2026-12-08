@@ -1,0 +1,27 @@
+# Windows download-marker leftovers (WSL / NTFS copies)
+*Zone.Identifier
+
+# Fuzzer output (regenerated on every run)
+crashes/crashes/
+crashes/corpus/
+rezultate/
+**/input_t*.bin
+
+# Build and run products
+a.out
+*.o
+fuzzer_portable
+afl-qemu-trace
+target/target-hard
+target/target_easy
+target/seed_hard.bin
+seeds/seed_easy.bin
+
+# Compiled binaries and generated test data (previously tracked by mistake)
+build/fuzzer_lin
+target/gen_seed
+target/mutool1
+target/target_hard
+target/seed_easy.bin
+target/crash_DETECTED.bin
+crashes/crash_*.bin

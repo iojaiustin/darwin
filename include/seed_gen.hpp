@@ -1,11 +1,16 @@
 #pragma once
 
+#include <random>
 #include <string>
 #include <vector>
 #include "mutate.hpp"
 
 class generator {
 public:
+    // Per-instance RNG. Each worker thread owns its own generator, so this
+    // replaces the process-global rand()/srand() (not thread-safe).
+    std::mt19937 rng{std::random_device{}()};
+
     std::string bytes_to_hex(const std::vector<uint8_t>& buffer, size_t start, size_t len);
 
     void generate_surgery_seed(std::vector<uint8_t>& buffer, const std::vector<Chunk>& zones);

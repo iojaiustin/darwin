@@ -42,7 +42,7 @@ void generator::generate_havoc_seed(std::vector<uint8_t>&buffer, const std::vect
     mutator m;
     if(zones.empty()) return;
     
-    int rand_index = rand()%zones.size();
+    int rand_index = static_cast<int>(rng() % zones.size());
     Chunk aux = zones[rand_index];
     aux.data = &buffer[aux.start];
     m.havoc(buffer,aux,10); //High intensity;
@@ -54,11 +54,11 @@ void generator::generate_chaos_seed(std::vector<uint8_t>& buffer, const std::vec
     if (zones.empty()) return;
 
     for (int i = 0; i < 5; i++) {
-        int idx = rand() % zones.size();
+        int idx = static_cast<int>(rng() % zones.size());
         Chunk zone = zones[idx];
         zone.data = &buffer[zone.start];
 
-        int r = rand() % 100;
+        int r = static_cast<int>(rng() % 100);
         if (r < 25) m.boundary(zone, 2);
         else if (r < 50) m.null_injection(zone);
         else if (r < 75) m.format_string(zone,dictionary_index);
@@ -148,7 +148,7 @@ void generator::generate_block_trimming_seed(std::vector<uint8_t>& buffer, std::
 
     for (auto& zone : zones) {
         if (zone.type == ZoneType::DATA || zone.type == ZoneType::TEXT) {
-            if (rand() % 10 < 3) {
+            if (rng() % 10 < 3) {
                 m.block_trimming(buffer, zone);
                 break;
             }
@@ -160,7 +160,7 @@ void generator::generate_block_cloning_seed(std::vector<uint8_t>& buffer, std::v
     mutator m;
     if (zones.empty()) return;
 
-    int idx = rand() % zones.size();
+    int idx = static_cast<int>(rng() % zones.size());
     if (zones[idx].type == ZoneType::DATA || zones[idx].type == ZoneType::TEXT) {
         m.block_cloning(buffer, zones[idx]);
     }
@@ -178,7 +178,7 @@ void generator::generate_interest_value_seed(std::vector<uint8_t>& buffer, std::
 
         if (zone.type == ZoneType::TEXT || zone.type == ZoneType::DATA) {
             // Putem adăuga o probabilitate, să nu injectăm în TOATE zonele deodată
-            if (rand() % 10 < 4) { 
+            if (rng() % 10 < 4) {
                 m.mutate_interest_8(zone);
             }
         }

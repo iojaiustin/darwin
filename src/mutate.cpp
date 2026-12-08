@@ -58,7 +58,7 @@ void mutator::mutate_interest_16(Chunk& zone) {
 
     size_t index = uniform_int_distribution<size_t>(0, zone.length-2)(gen);
     uint16_t value = interesting_16[uniform_int_distribution<size_t>(0, 4)(gen)];
-    memcpy(zone.data + index, &interesting_16[index], 2);
+    memcpy(zone.data + index, &value, 2);
 }
 
 void mutator::mutate_interest_32(Chunk& zone) {
@@ -155,10 +155,18 @@ void mutator::havoc(std::vector<uint8_t>& buffer, Chunk& zone, int intensity) {
             case 9: 
                 boundary(zone, intensity); 
                 break;
-            case 10: 
-                // Atenție: block_cloning modifică buffer-ul, deci offsets din 'zones' 
-                // pot deveni invalide după acest apel în bucla principală.
-                block_cloning(buffer, zone); 
+            case 10:
+                block_cloning(buffer, zone);
+                // ── CRITICAL FIX ──────────────────────────────────────
+                // block_cloning called buffer.insert() which may have
+                // reallocated buffer's internal array. zone.data now
+                // points to freed memory. Rebuild it before the next
+                // iteration of this loop touches zone.data again.
+                if (zone.start + zone.length <= buffer.size())
+                    zone.data = &buffer[zone.start];
+                else
+                    zone.data = nullptr;
+                // ──────────────────────────────────────────────────────
                 break;
         }
     }
@@ -166,20 +174,22 @@ void mutator::havoc(std::vector<uint8_t>& buffer, Chunk& zone, int intensity) {
 
 
 
+// One step of a deterministic walk: flips one bit of one byte and nudges
+// another byte by +1 or -1. Each call produces a different mutated buffer
+// (the old version XORed each bit twice and added/subtracted 1 then restored
+// the original, so it always returned the input unchanged).
+// A full sweep (every bit of every byte) needs the caller to call this
+// repeatedly or to drive a per-bit loop from the worker.
 void mutator::deterministic_walking(Chunk& zone) {
     if (!zone.data || zone.length == 0) return;
-    for (size_t i = 0; i < zone.length; ++i) {
-        for (int bit = 0; bit < 8; ++bit) {
-            zone.data[i] ^= (1 << bit);      
-            zone.data[i] ^= (1 << bit);
-        }
-    }
-    for (size_t i = 0; i < zone.length; ++i) {
-        uint8_t original = zone.data[i];
-        zone.data[i] = original + 1;
-        zone.data[i] = original - 1;
-        zone.data[i] = original;
-    }
+
+    size_t bit_byte = uniform_int_distribution<size_t>(0, zone.length - 1)(gen);
+    int    bit      = uniform_int_distribution<int>(0, 7)(gen);
+    zone.data[bit_byte] ^= static_cast<uint8_t>(1u << bit);
+
+    size_t arith_byte = uniform_int_distribution<size_t>(0, zone.length - 1)(gen);
+    int    delta      = uniform_int_distribution<int>(0, 1)(gen) ? 1 : -1;
+    zone.data[arith_byte] = static_cast<uint8_t>(zone.data[arith_byte] + delta);
 }
 
 void mutator::dictionary_attack(Chunk& zone, size_t& dictionary_index) {
