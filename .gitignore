@@ -8,6 +8,8 @@ rezultate/
 **/input_t*.bin
 
 # Build and run products
+build/
+docs/
 a.out
 *.o
 fuzzer_portable
