@@ -141,7 +141,7 @@ RunResult run_target(const string& target,
 
         // Make ASAN raise SIGABRT instead of _exit(1). Otherwise an ASAN crash
         // exits with code 1, which WIFSIGNALED does not catch.
-        setenv("ASAN_OPTIONS", "abort_on_error=1:halt_on_error=1", 1);
+        //setenv("ASAN_OPTIONS", "abort_on_error=1:halt_on_error=1", 1);
 
         if (mode == CoverageMode::QEMU) {
             // QEMU mode: afl-qemu-trace instruments every branch transition
@@ -341,7 +341,7 @@ void fuzzer_worker(int           id,
                  << " | edges="   << edges
                  << " | corpus="  << corp_sz
                  << " | crashes=" << total_crashes.load()
-                 << " | method="  << METHOD_NAMES[method]
+                 << " | method="  << METHOD_NAMES[method]<<endl
                  << "          \r" << flush;
         }
 

@@ -68,9 +68,11 @@
 
 - [ ] **BUG-13** — Timeout kills are no longer counted as crashes; confirm this is the desired policy for hangs (they are currently dropped, not recorded)
 
-- [ ] **BUG-14** — `[2026-12-08]` **`generate_*_seed()` OOB write.** `generate_surgery_seed` (and null/endianness/interest/etc.) do `aux.data = &buffer[zone.start]` **without** the bounds guard the worker applies, so any corpus entry smaller than the seed → out-of-bounds write. Memory-corruption bug in the fuzzer itself. Root cause overlaps ARCH-06 but this is ship-blocking on its own. Fix: honor the same `start+length <= size` guard (set `data=nullptr` and skip) in every generator.
+- [x] **BUG-14** — `[2026-12-08]` **`generate_*_seed()` OOB write.** Every generator recomputed `&buffer[zone.start]` (or did iterator math with `zone.start`) from the original seed's zone layout, so any corpus entry smaller than a zone's extent → OOB write.
+  - ✅ **Fixed & verified on `8b615cd`** across all 7 unsafe generators — `generate_surgery_seed`, `generate_havoc_seed`, `generate_chaos_seed`, `generate_dictionary_attack_seed`, `generate_block_trimming_seed`, `generate_block_cloning_seed`, `generate_extension_seed`. ASAN harness: all 7 now return clean on an out-of-range zone; in-range surgery still mutates the buffer (guard is not a no-op); 15 s QEMU run on `target_hard` stayed functional (edges=47, corpus 1→6, clean exit). ARCH-06 would still kill the whole class at the source.
 
-- [ ] **BUG-15** — `[2026-12-08]` **Solver never bounds its runtime.** `solver.py` calls `simgr.explore(timeout=…)` but angr's `explore()` has **no `timeout` kwarg** — it's silently swallowed, so there is no wall-clock bound and symbolic exploration from `entry_state` on a real binary explodes. Also `find = len(bbl_addrs) > seed_depth+10` counts history length (a loop inflates it), not distinct blocks. Decision needed: cut the angr solver (and say so in the writeup) or replace it with NOVEL-05 (CMPLOG) / Driller-style concolic on the specific blocked branch. The from-entry symbolic approach will not scale.
+- [ ] **BUG-15** — `[2026-12-08]` **Solver never bounds its runtime.** `solver.py` calls `simgr.explore(timeout=…)` but angr's `explore()` has **no `timeout` kwarg** — it's silently swallowed, so there is no wall-clock bound and symbolic exploration from `entry_state` on a real binary explodes. Also `find = len(bbl_addrs) > seed_depth+10` counts history length (a loop inflates it), not distinct blocks.
+  - **Decision (2026-12-08): cut the from-entry angr solver and build CMPLOG (NOVEL-05) as its replacement.** Remove `solver.py` + `solver_bridge.hpp` + the stall-detector solver invocation, and note in the writeup *why* (state explosion, no wall-clock bound, the measurements above). The targeted concolic approach (C) is **parked** — see NOVEL-07.
 
 - [ ] **BUG-16** — `[2026-12-08]` **Test targets built without crash instrumentation.** CMake compiles `target_easy`/`target_hard` at `-O2`, no ASAN, no `-fno-stack-protector` — `target_hard.cpp`'s own header says it must be built `-fno-stack-protector -z execstack`. At `-O2` the vuln writes are dead-store-eliminated and no OOB is caught; verified `FUZZ`+20 bytes → exit 0 native, while an ASAN build reports `stack-buffer-overflow`. Fix: a separate targets build preset (`-O0 -g -fsanitize=address -fno-stack-protector`). Folds into BUILD-01.
 
@@ -89,7 +91,7 @@
 
 - [ ] **ARCH-05** — Implement fork server to eliminate exec overhead per iteration. `[2026-12-08]` Baseline measured: bare `target_easy` **811 exec/s** (single-thread serial shell loop); fuzzer harness **110/s** (QEMU, 2t), **357/s** (SanCov, 2t), **~1,965/s** (SanCov, 12t). The harness is **slower per core than a plain serial exec loop** → the bottleneck is the harness (poll loop + fork/exec + per-exec disk write + lock), not fork/exec alone. Order: fix BUG-17 (poll) first, then this. Target is a 10–100× lift over the fork-server baseline; persistent mode (NOVEL-06) + shm/stdin input removes the per-exec disk round-trip.
 
-- [ ] **ARCH-06** — Re-analyze zones per corpus entry (current zones break on different-sized entries). Note: also fixes the root cause behind BUG-14.
+- [ ] **ARCH-06** — Re-analyze zones per corpus entry (current zones break on different-sized entries). Note: also fixes the root cause behind BUG-14 (now guarded, but this removes the class entirely).
 
 - [ ] **ARCH-07** — Track edge count per corpus entry; `best()` picks deepest, not largest
 
@@ -105,27 +107,36 @@
 
 - [ ] **NOVEL-04** — Energy/power scheduling (FAST schedule). Measurable → good thesis material, but worthless on a noisy coverage signal — strictly downstream of ARCH-04. Needs per-input stats (exec time, bitmap size, times-fuzzed).
 
-- [ ] **NOVEL-05** — CMPLOG / input-to-state correspondence. **This is the correct replacement for the angr solver, not a side feature.** For the SanCov path it's cheap: `-fsanitize-coverage=trace-cmp` gives the cmp callbacks — log operands, find them in the input, splice. For black-box QEMU, reuse AFL++'s CMPLOG, don't write your own. Recommended headline feature.
+- [ ] **NOVEL-05** — CMPLOG / input-to-state correspondence. **`[2026-12-08]` COMMITTED — this is the chosen replacement for the angr solver (see BUG-15), and the headline feature.** Defeats the comparison gates the test targets actually use (`01 02 03 04`, `FUZZ`, `record_count >= 0xFFFF`, `data_length >= 0x8000`) at fuzzing speed by logging compared operands and splicing them into the input.
+  - **Design (keep it binary-class-general, mirror the existing QEMU/SanCov split):**
+    - Instrumented targets → `-fsanitize-coverage=trace-cmp` cmp callbacks (cheap; the primary path). Ties into BUILD-01's instrumented build.
+    - Black-box targets → covered later by concolic (NOVEL-07), **not** QEMU-cmplog. Decision: do **not** build AFL++-style QEMU-cmplog — too much work; the concolic fallback serves black-box instead.
+  - **Staging:** ship the `trace-cmp` path first. Black-box targets keep working in the meantime (coverage-guided via QEMU, just without input-to-state yet) — not specialized, just not gate-breaking on black-box until NOVEL-07.
+  - Limitation: comparisons only. Computed gates (CRC/checksum) are NOVEL-07's job.
 
 - [ ] **NOVEL-06** — Persistent mode (`__darwin_persistent_loop()` for instrumented targets). Throughput only, same bucket as ARCH-05, plus a state-leak trap (globals/heap bleed across iterations → false crashes). Do the fork server first; persistent only for a specific recompilable target.
+
+- [ ] **NOVEL-07** — `[2026-12-08]` **PARKED** — Driller-style concolic gate-breaker for black-box targets. angr run on the raw binary (no recompile → class-agnostic), **concolic on the specific stuck branch** (trace the concrete seed, find the frontier branch the fuzzer can't flip, symbolically execute only that with a concrete prefix) — not the current broken from-entry exploration. Two roles: (1) the gate-breaker for black-box targets where `trace-cmp` isn't available; (2) the only thing that can solve **computed** gates (CRC/checksum) that CMPLOG can't. Reserved as a plateau-only fallback, so its cost/flakiness is tolerable. Build **after** NOVEL-05, only when a real target's gates actually stall the fuzzer. (This is option "C" from the 2026-12-08 discussion; "B+C behind a mode switch", C deferred.)
 
 ## Suggested order
 
 1. **BUILD-01** — coverage+ASAN harness (without it, every benchmark below is on an empty or 100%-noise signal).
 2. **NOVEL-03** — crash dedup (so results are readable at all).
 3. **ARCH-04** — coverage race (correctness).
-4. **BUG-14 / BUG-15 / BUG-16**, then BUG-11/12/13.
-5. Runtime: **BUG-17** (poll loop — cheapest win, ~4–7×) → **ARCH-05** (fork server) → **ARCH-06** (zones per entry) → **ARCH-07** (best=deepest) → **NOVEL-05** (CMPLOG, replacing the solver).
-6. Portfolio/thesis polish: **ARCH-08** / **NOVEL-04** (pick one), **NOVEL-02** or **NOVEL-05** as the headline, each with an edge-over-time / bugs-vs-baseline benchmark on a fixed corpus+budget.
+4. **BUG-15** (cut angr) / **BUG-16**, then BUG-11/12/13.
+5. Runtime: **BUG-17** (poll loop — cheapest win, ~4–7×) → **ARCH-05** (fork server) → **ARCH-06** (zones per entry) → **ARCH-07** (best=deepest).
+6. Gate-breaking: **NOVEL-05** (CMPLOG, `trace-cmp` path) as the headline; **NOVEL-07** (concolic, black-box) parked until a target stalls.
+7. Portfolio/thesis polish: **ARCH-08** / **NOVEL-04** (pick one), plus **NOVEL-02** or **NOVEL-05** as the headline, each with an edge-over-time / bugs-vs-baseline benchmark on a fixed corpus+budget.
 
 ## Verification notes (2026-12-08)
 
 - Builds clean via CMake (g++ 13.3, Release). Only warnings: `getcwd` unused-result and `mutate.cpp:60 unused variable 'value'` (= BUG-01, still live here).
 - QEMU coverage plumbing works on a normal binary (Run A: edges 0→26, corpus 1→5). `RLIMIT_AS=512MB` did **not** break the bundled `afl-qemu-trace` here — the risk is real on other setups but not fatal in this env.
-- Could not test the solver: `angr` is not installed in this environment (and BUG-15 applies regardless).
+- Could not test the solver: `angr` is not installed in this environment (and BUG-15 applies regardless — now resolved by decision to cut it).
 - The BUG-03/04/08/10 "done" marks reference `fuzzer_lin2.cpp`, which is not in the uploaded tree; the single `fuzzer_lin.cpp` present already does not exhibit them. Consistent with ARCH-01, but re-confirm against your working copy.
 - Session 2026-12-08 (fixes): BUG-01, 02, 05, 06, 07, 09, 10 fixed in `src/mutate.cpp`, `src/seed_gen.cpp`, `src/fuzzer_lin.cpp`, `include/corpus.hpp`, `include/seed_gen.hpp`, `include/solver_bridge.hpp`. BUG-03, 04, 08 confirmed absent from the code. `fuzzer_portable` builds with `-Wall -Wextra` and no warnings.
 - ASan/UBSan unit checks pass for BUG-01 (interest_16 writes an interesting value), BUG-02 (walk changes the buffer 99/100 times) and BUG-06 (`Corpus::pick` with a caller RNG).
 - 8-second smoke run of `fuzzer_portable` on `target_easy` (SanCov mode, 12 threads): 15,717 iterations, no crashes. Edges stay 0 because the target is not instrumented, as expected.
 - Runtime (2026-12-08): bare `target_easy` = **811 exec/s** (single-thread serial shell loop). Fuzzer harness = **110/s** (QEMU, 2t) and **357/s** (SanCov, 2t); the 12-thread smoke run above is ~1,965/s ≈ **164/s/thread** — right at the **~200/s/thread ceiling** imposed by the 5 ms `waitpid` poll (BUG-17). Harness overhead, not the target, dominates; the mutation/coverage logic is not what's slow.
-- Not verified: BUG-14, BUG-15, BUG-16, BUG-17, BUILD-01, and everything from ARCH-04 onward. All changes are uncommitted in the working tree.
+- `[2026-12-08]` **BUG-14 fixed & verified on commit `8b615cd` ("Fixed OOB write")** — all 7 generators guarded; ASAN-clean on out-of-range zones; in-range mutation preserved; 15 s QEMU run functional. (Repo pulled read-only.)
+- Not verified: BUG-16, BUG-17, BUILD-01, and everything from ARCH-04 onward. All other changes are in the working tree at `8b615cd`.
