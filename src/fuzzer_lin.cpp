@@ -153,7 +153,7 @@ done:
 
 static std::string which(const char* name){
     const char* path = getenv("PATH");
-    if (!path) return;
+    if (!path) return {};
     std::stringstream ss(path);
     std::string dir;
     while(std::getline(ss,dir,':')){
