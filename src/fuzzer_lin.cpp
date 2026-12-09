@@ -75,8 +75,15 @@ std::atomic<bool>   should_stop(false);     // set by timeout thread or SIGINT
 
 // Coverage tracker — single instance shared by all threads.
 // Threads lock coverage_mtx before calling has_new_coverage() / total_edges_seen().
-CoverageTracker*    g_cov     = nullptr;
-std::mutex          coverage_mtx;
+//CoverageTracker*    g_cov     = nullptr;
+//std::mutex          coverage_mtx;
+
+
+extern char** environ;
+static std::string g_qemu_abs;
+
+
+
 
 // Corpus — thread-safe internally.
 Corpus*             g_corpus  = nullptr;
@@ -100,107 +107,61 @@ const int NUM_METHODS = 13;
 // Returns a struct with:
 //   crashed      — true if the child was killed by a signal
 //   new_coverage — true if at least one new edge was hit
-//   sig          — the signal number (0 if clean exit)
+//   sig          — the signal number (0 if clean exit)extern char** environ;
 struct RunResult { bool crashed; bool new_coverage; int sig; };
 
-RunResult run_target(const string& target,
-                     const string& input_file,
-                     CoverageMode  mode)
+RunResult run_target(const string& target_abs, const string& input_file,
+                     CoverageMode mode, CoverageTracker& cov,
+                     char* const* envp)
 {
-    // ── Clear bitmap before run ───────────────────────────────────────────────
-    // Essential: without this, edge hits from the previous execution bleed
-    // into the current one and has_new_coverage() gives false positives.
-    {
-        lock_guard<mutex> lk(coverage_mtx);
-        g_cov->clear_map();
-    }
+    if (mode != CoverageMode::NONE) cov.clear_map();   // own map — no lock
 
     pid_t pid = fork();
-    if (pid < 0) return {false, false, 0};   // fork failed — skip this iteration
+    if (pid < 0) return {false, false, 0};
 
     if (pid == 0) {
-        // ── Child process ────────────────────────────────────────────────────
-        setpgid(0, 0);   // own process group so kill(-pgid) kills the whole tree
-
-        // Redirect child stdout/stderr to /dev/null — we don't want target
-        // output mixed into the fuzzer's stats display.
+        setpgid(0, 0);
         int devnull = open("/dev/null", O_WRONLY);
-        if (devnull >= 0) {
-            dup2(devnull, STDOUT_FILENO);
-            dup2(devnull, STDERR_FILENO);
-            close(devnull);
-        }
-
-        // Resource limits — prevent a single misbehaving target from:
-        //   RLIMIT_FSIZE: writing huge files (e.g. decompression bomb)
-        //   RLIMIT_AS:    exhausting all RAM
-        struct rlimit fl = { 10 * 1024 * 1024UL, 10 * 1024 * 1024UL };
-        setrlimit(RLIMIT_FSIZE, &fl);
-        struct rlimit ml = { 512UL * 1024 * 1024, 512UL * 1024 * 1024 };
-        setrlimit(RLIMIT_AS, &ml);
-
-        // Make ASAN raise SIGABRT instead of _exit(1). Otherwise an ASAN crash
-        // exits with code 1, which WIFSIGNALED does not catch.
-        //setenv("ASAN_OPTIONS", "abort_on_error=1:halt_on_error=1", 1);
-
+        if (devnull >= 0) { dup2(devnull, STDOUT_FILENO); dup2(devnull, STDERR_FILENO); close(devnull); }
+        struct rlimit fl = { 10*1024*1024UL, 10*1024*1024UL }; setrlimit(RLIMIT_FSIZE, &fl);
+        // NOTE: RLIMIT_AS removed for QEMU — afl-qemu-trace reserves a huge VA space.
         if (mode == CoverageMode::QEMU) {
-            // QEMU mode: afl-qemu-trace instruments every branch transition
-            // in the target at runtime and writes edge counts to __AFL_SHM_ID.
-            // No recompilation of the target needed.
-            const char* args[] = {
-                "afl-qemu-trace",
-                target.c_str(),
-                input_file.c_str(),
-                nullptr
-            };
-            execvp("afl-qemu-trace", const_cast<char* const*>(args));
+            const char* argv[] = { "afl-qemu-trace", target_abs.c_str(), input_file.c_str(), nullptr };
+            execve(g_qemu_abs.c_str(), const_cast<char* const*>(argv), envp);
         } else {
-            // SanCov mode: the binary was compiled with -fsanitize=coverage.
-            // The SanCov runtime reads __AFL_SHM_ID and writes the bitmap.
-            const char* args[] = {
-                target.c_str(),
-                input_file.c_str(),
-                nullptr
-            };
-            execvp(target.c_str(), const_cast<char* const*>(args));
+            const char* argv[] = { target_abs.c_str(), input_file.c_str(), nullptr };
+            execve(target_abs.c_str(), const_cast<char* const*>(argv), envp);
         }
-        _exit(1);   // execvp failed
+        _exit(127);   // execve failed — async-signal-safe, no allocation
     }
 
-    // ── Parent: wait with 2-second timeout ───────────────────────────────────
-    int  status    = 0;
-    int  elapsed   = 0;
-    bool timed_out = false;
+    int status = 0, elapsed = 0; bool timed_out = false;
     const int TIMEOUT_MS = 2000;
-
     while (elapsed < TIMEOUT_MS) {
         if (waitpid(pid, &status, WNOHANG) == pid) goto done;
-        usleep(5000);   // poll every 5 ms
-        elapsed += 5;
+        usleep(5000); elapsed += 5;
     }
-    // Timed out — kill the entire process group (handles child forks too).
-    // A hang is not a crash: we record it so it is not saved as one below.
-    kill(-pid, SIGKILL);
-    waitpid(pid, &status, 0);
-    timed_out = true;
+    kill(-pid, SIGKILL); waitpid(pid, &status, 0); timed_out = true;
 
 done:
-    // ── Check coverage ────────────────────────────────────────────────────────
-    // Lock because has_new_coverage() mutates virgin_map and multiple threads
-    // run targets simultaneously.
-    bool new_cov = false;
-    {
-        lock_guard<mutex> lk(coverage_mtx);
-        new_cov = g_cov->has_new_coverage();
-    }
-
-    // Only a signal death is a crash. An exit code of 1 is an ordinary exit
-    // (or a failed execvp in the child) and must not be counted as a crash.
+    bool new_cov = (mode != CoverageMode::NONE) && cov.has_new_coverage();  // own map — no lock
     int  signum  = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
     bool crashed = WIFSIGNALED(status) && !timed_out;
-
     return {crashed, new_cov, signum};
 }
+
+
+static std::string which(const char* name){
+    const char* path = getenv("PATH");
+    if (!path) return;
+    std::stringstream ss(path);
+    std::string dir;
+    while(std::getline(ss,dir,':')){
+        std::string cand = dir + "/" + name;
+        if (access(cand.c_str(), X_OK) == 0) return cand;
+    }
+}
+
 
 // ── save_crash() ──────────────────────────────────────────────────────────────
 // Save the crashing input to output_dir/crashes/ with metadata.
@@ -247,26 +208,36 @@ void fuzzer_worker(int           id,
                    string        working_dir,
                    CoverageMode  mode)
 {
-    // Per-thread RNG. rand()/srand() are process-global and not thread-safe.
-    // generator owns its own RNG (gen.rng) for the seed strategies.
     generator gen;
     mt19937   rng{random_device{}()};
     string thread_input = working_dir + "/input_t" + to_string(id) + ".bin";
 
+    // ← NEW: this worker's OWN coverage map (no sharing, no lock anywhere)
+    CoverageTracker cov(mode);
+    if (mode != CoverageMode::NONE) cov.setup();
+
+    // ← NEW: build the child's environment ONCE, here in the parent.
+    // The child (after fork) must do zero allocation to stay fork-safe, so we
+    // can't setenv() in it. We prebuild an envp array = current environ + this
+    // worker's __AFL_SHM_ID, and hand it to execve() in run_target.
+    // shm_env/sz_env must outlive every fork, so they live for the whole worker.
+    string shm_env = "__AFL_SHM_ID=" + to_string(cov.shm_id);
+    string sz_env  = "AFL_MAP_SIZE=" + to_string(AFL_MAP_SIZE);
+    vector<char*> envp;
+    for (char** e = environ; *e; ++e) envp.push_back(*e);
+    if (mode != CoverageMode::NONE) {
+        envp.push_back(shm_env.data());
+        envp.push_back(sz_env.data());
+    }
+    envp.push_back(nullptr);
+
     while (!should_stop) {
 
         // ── Pick base from corpus ─────────────────────────────────────────────
-        // corpus->pick() returns a random entry.
-        // Early on (corpus has 1 entry) this is always the seed.
-        // After coverage finds useful mutations the corpus grows and workers
-        // explore from increasingly advanced starting points.
         vector<uint8_t> current = g_corpus->pick(rng);
         if (current.empty()) current = seed_buffer;
 
         // ── Rebuild zone pointers ─────────────────────────────────────────────
-        // Zones store offsets (start, length) into the buffer.
-        // After picking from the corpus the buffer may differ in size from
-        // the original seed so we remap zone data pointers into 'current'.
         vector<Chunk> zones = base_zones;
         for (auto& z : zones) {
             if (z.start + z.length <= current.size())
@@ -304,20 +275,15 @@ void fuzzer_worker(int           id,
         long long iters = ++global_iterations;
 
         // ── Run target + collect coverage ─────────────────────────────────────
-        RunResult r = run_target(g_target, thread_input, mode);
+        // ← CHANGED: pass this worker's own tracker + prebuilt env
+        RunResult r = run_target(g_target, thread_input, mode, cov, envp.data());
 
         // ── Add to corpus if new coverage ─────────────────────────────────────
-        // Only inputs that genuinely explored new code paths go into the corpus.
-        // Inputs that crash are NOT added — we want the corpus to contain
-        // valid-enough inputs to reach deep code, not crash dumps.
         if (r.new_coverage && !r.crashed) {
             g_corpus->add(current);
         }
 
         // ── Handle crash ──────────────────────────────────────────────────────
-        // Save and continue — do NOT exit.
-        // A cloud job runs for its full duration and finds ALL crashes,
-        // not just the first one.
         if (r.crashed) {
             save_crash(thread_input, method, iters, r.sig);
 
@@ -332,8 +298,9 @@ void fuzzer_worker(int           id,
 
         // ── Stats (thread 0 only) ─────────────────────────────────────────────
         if (id == 0 && iters % 500 == 0) {
-            size_t edges   = 0;
-            { lock_guard<mutex> lk(coverage_mtx); edges = g_cov->total_edges_seen(); }
+            // ← CHANGED: own tracker, no coverage_mtx. This is thread 0's view
+            // of coverage, not a global total (acceptable for a stat line).
+            size_t edges = (mode != CoverageMode::NONE) ? cov.total_edges_seen() : 0;  // own view
             size_t corp_sz = g_corpus->size();
 
             lock_guard<mutex> lk(cout_mtx);
@@ -341,7 +308,7 @@ void fuzzer_worker(int           id,
                  << " | edges="   << edges
                  << " | corpus="  << corp_sz
                  << " | crashes=" << total_crashes.load()
-                 << " | method="  << METHOD_NAMES[method]<<endl
+                 << " | method="  << METHOD_NAMES[method] << endl
                  << "          \r" << flush;
         }
 
@@ -363,6 +330,9 @@ void fuzzer_worker(int           id,
             cout << dec << "\n";
         }
     }
+
+    // ← NEW: release this worker's shm segment on exit
+    if (mode != CoverageMode::NONE) cov.cleanup();
 }
 
 // ── print_summary() ───────────────────────────────────────────────────────────
@@ -371,7 +341,7 @@ void fuzzer_worker(int           id,
 void print_summary(long long runtime_sec) {
     cout << "\n{\"iterations\":"  << global_iterations.load()
          << ",\"crashes\":"       << total_crashes.load()
-         << ",\"edges\":"         << g_cov->total_edges_seen()
+         //<< ",\"edges\":"         << g_cov->total_edges_seen()
          << ",\"corpus_size\":"   << g_corpus->size()
          << ",\"runtime_seconds\":" << runtime_sec
          << "}" << endl;
@@ -385,6 +355,7 @@ struct Config {
     CoverageMode mode          = CoverageMode::QEMU;
     int          timeout_sec   = 0;      // 0 = run forever
     int          solver_timeout= 120;
+    int          threads = 0;
 };
 
 Config parse_args(int argc, char** argv) {
@@ -396,6 +367,7 @@ Config parse_args(int argc, char** argv) {
         else if (arg == "--output"    && i+1 < argc) cfg.output_dir     = argv[++i];
         else if (arg == "--timeout"   && i+1 < argc) cfg.timeout_sec    = stoi(argv[++i]);
         else if (arg == "--solver-timeout" && i+1 < argc) cfg.solver_timeout = stoi(argv[++i]);
+        else if (arg == "--threads" || arg == "-j") { cfg.threads = atoi(argv[++i]); }
         else if (arg == "--mode"      && i+1 < argc) {
             string m = argv[++i];
             cfg.mode = (m == "sancov") ? CoverageMode::SANCOV : CoverageMode::QEMU;
@@ -447,10 +419,12 @@ int main(int argc, char** argv) {
     // ── Setup coverage tracker ─────────────────────────────────────────────────
     CoverageTracker cov(cfg.mode);
     if (cfg.mode != CoverageMode::NONE) {
-        cov.setup();
-        atexit([]{ if (g_cov) g_cov->cleanup(); });
+        g_qemu_abs = which("afl-qemu-trace");
+        if (g_qemu_abs.empty()) { 
+            cerr << "[!] afl-qemu-trace not found in PATH"<<endl;
+            return 1; 
+        }
     }
-    g_cov = &cov;
 
     // ── Setup corpus ───────────────────────────────────────────────────────────
     Corpus corpus(cfg.output_dir + "/corpus", seed_buffer);
@@ -465,7 +439,7 @@ int main(int argc, char** argv) {
     cout << "[+] Mode        : " << (cfg.mode == CoverageMode::QEMU ? "QEMU (black-box)" : "SanCov (instrumented)") << endl;
     cout << "[+] Timeout     : " << (cfg.timeout_sec ? to_string(cfg.timeout_sec) + "s" : "unlimited") << endl;
 
-    int cores = (int)thread::hardware_concurrency();
+    int cores = cfg.threads > 0 ? cfg.threads : (int)thread::hardware_concurrency();
     if (cores == 0) cores = 2;
     cout << "[+] Threads     : " << cores << endl;
     cout << "[+] Strategies  : " << NUM_METHODS << endl;
@@ -490,6 +464,7 @@ int main(int argc, char** argv) {
     StallDetector stall;
 
     // ── Worker threads ─────────────────────────────────────────────────────────
+    if (cores == 0) cores = 2;
     vector<thread> workers;
     workers.reserve(cores);
     for (int i = 0; i < cores; i++) {
@@ -508,7 +483,7 @@ int main(int argc, char** argv) {
         this_thread::sleep_for(chrono::seconds(1));
 
         size_t edges = 0;
-        { lock_guard<mutex> lk(coverage_mtx); edges = cov.total_edges_seen(); }
+        //{ lock_guard<mutex> lk(coverage_mtx); edges = cov.total_edges_seen(); }
 
         if (stall.update(edges)) {
             // Fuzzer is stuck. Invoke the math solver.

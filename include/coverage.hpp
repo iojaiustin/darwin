@@ -78,10 +78,10 @@ public:
 
         // Both QEMU mode and SanCov runtime look for this env var to find
         // the shared memory segment they should write coverage into.
-        setenv("__AFL_SHM_ID", std::to_string(shm_id).c_str(), 1);
+        //setenv("__AFL_SHM_ID", std::to_string(shm_id).c_str(), 1);
 
         // SanCov also needs the map size to be explicit.
-        setenv("AFL_MAP_SIZE", std::to_string(AFL_MAP_SIZE).c_str(), 1);
+        //setenv("AFL_MAP_SIZE", std::to_string(AFL_MAP_SIZE).c_str(), 1);
     }
 
     // ── cleanup() ────────────────────────────────────────────────────────────
