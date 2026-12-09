@@ -5,6 +5,7 @@
 crashes/crashes/
 crashes/corpus/
 rezultate/
+out/
 **/input_t*.bin
 
 # Build and run products
