@@ -56,6 +56,8 @@
 #include <sys/resource.h>
 #include <signal.h>
 #include <limits.h>
+#include <unordered_map>
+#include <sstream>
 
 #include "mutate.hpp"
 #include "seed_scanner.hpp"
@@ -81,8 +83,11 @@ std::atomic<bool>   should_stop(false);     // set by timeout thread or SIGINT
 
 extern char** environ;
 static std::string g_qemu_abs;
+static std::mutex g_fork_mtx;
+static std::unordered_map<std::string,int> g_buckets;
+static std::mutex g_bucket_mtx;
+static std::atomic<size_t> g_distinct_bugs{0};
 
-static std::mutex g_fork_mtx; 
 
 
 // Corpus — thread-safe internally.
@@ -110,9 +115,11 @@ const int NUM_METHODS = 13;
 //   sig          — the signal number (0 if clean exit)extern char** environ;
 struct RunResult { bool crashed; bool new_coverage; int sig; };
 
-RunResult run_target(const string& target_abs, const string& input_file,
+RunResult run_target(const string& asan_log,
+                     const string& target_abs, const string& input_file,
                      CoverageMode mode, CoverageTracker& cov,
-                     char* const* envp)
+                     char* const* envp
+                    )
 {
     if (mode != CoverageMode::NONE) cov.clear_map();   // own map — no lock
 
@@ -123,11 +130,16 @@ RunResult run_target(const string& target_abs, const string& input_file,
     }
     if (pid < 0) return {false, false, 0};
 
+    
+
     if (pid == 0) {
+        
         setpgid(0, 0);
         int devnull = open("/dev/null", O_WRONLY);
+        int errfd   = open(asan_log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (devnull >= 0) { dup2(devnull, STDOUT_FILENO); dup2(devnull, STDERR_FILENO); close(devnull); }
         struct rlimit fl = { 10*1024*1024UL, 10*1024*1024UL }; setrlimit(RLIMIT_FSIZE, &fl);
+        if (errfd   >= 0) { dup2(errfd,   STDERR_FILENO); close(errfd); }
         // NOTE: RLIMIT_AS removed for QEMU — afl-qemu-trace reserves a huge VA space.
         if (mode == CoverageMode::QEMU) {
             const char* argv[] = { "afl-qemu-trace", target_abs.c_str(), input_file.c_str(), nullptr };
@@ -147,7 +159,7 @@ RunResult run_target(const string& target_abs, const string& input_file,
     }
     kill(-pid, SIGKILL); waitpid(pid, &status, 0); timed_out = true;
 
-done:
+    done:
     bool new_cov = (mode != CoverageMode::NONE) && cov.has_new_coverage();  // own map — no lock
     int  signum  = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
     bool crashed = WIFSIGNALED(status) && !timed_out;
@@ -168,39 +180,67 @@ static std::string which(const char* name){
     return {};
 }
 
+static std::string crash_signature(const std::string& r) {
+    // bug class: "AddressSanitizer: <class>"
+    std::string klass = "nosan";
+    size_t p = r.find("AddressSanitizer: ");
+    if (p != std::string::npos) {
+        p += 18;
+        klass = r.substr(p, r.find_first_of(" \n", p) - p);
+    }
+    // access
+    std::string access = "?";
+    if      (r.find("WRITE of size") != std::string::npos) access = "W";
+    else if (r.find("READ of size")  != std::string::npos) access = "R";
+    // top-N target frames, normalized to module+offset (stable under PIE, works with symbolize=0)
+    std::string frames; int taken = 0; size_t pos = 0;
+    while (taken < 5) {
+        size_t fr = r.find("    #", pos);
+        if (fr == std::string::npos) break;
+        size_t eol = r.find('\n', fr);
+        std::string line = r.substr(fr, eol - fr);
+        pos = eol + 1;
+        // skip ASAN/libc/loader frames — identity is YOUR code
+        if (line.find("libasan") != std::string::npos || line.find("/libc")   != std::string::npos ||
+            line.find("__asan")  != std::string::npos || line.find("__interceptor") != std::string::npos ||
+            line.find("ld-linux")!= std::string::npos) continue;
+        std::string tok;
+        size_t lp = line.find('(');                       // first paren = module+offset
+        if (lp != std::string::npos) {
+            tok = line.substr(lp + 1, line.find(')', lp) - lp - 1);   // e.g. target_hard_cov+0x12a4
+            size_t sl = tok.rfind('/'); if (sl != std::string::npos) tok = tok.substr(sl + 1);
+        } else {
+            size_t in = line.find(" in ");
+            if (in != std::string::npos) tok = line.substr(in + 4, 40);
+        }
+        if (!tok.empty()) { frames += tok + ";"; taken++; }
+    }
+    return klass + "|" + access + "|" + frames;   // the bucket key
+}
+
 
 // ── save_crash() ──────────────────────────────────────────────────────────────
 // Save the crashing input to output_dir/crashes/ with metadata.
 // Uses total_crashes (atomic) as a sequence number.
-void save_crash(const string& thread_input,
-                int           method,
-                long long     iters,
-                int           sig)
+void save_crash(const string& thread_input, int method, long long iters, int sig,
+                const string& report, const string& signature, size_t bucket_no)
 {
-    int num = ++total_crashes;
-
     string crashes_dir = g_output_dir + "/crashes";
     mkdir(crashes_dir.c_str(), 0755);
+    string stem = crashes_dir + "/bug_" + to_string(bucket_no);
 
-    // ── Input file ────────────────────────────────────────────────────────────
-    string bin_path = crashes_dir + "/crash_" + to_string(num) + ".bin";
-    ifstream src(thread_input, ios::binary);
-    ofstream dst(bin_path, ios::binary);
-    if (src && dst) dst << src.rdbuf();
-    src.close(); dst.close();
+    { ifstream src(thread_input, ios::binary); ofstream dst(stem + ".bin", ios::binary);
+      if (src && dst) dst << src.rdbuf(); }
 
-    // ── Metadata file ─────────────────────────────────────────────────────────
-    // Contains everything a bounty hunter needs to reproduce and submit.
-    string meta_path = crashes_dir + "/crash_" + to_string(num) + ".txt";
-    ofstream meta(meta_path);
+    ofstream meta(stem + ".txt");
     if (meta) {
-        meta << "crash_id:   " << num             << "\n"
-             << "iterations: " << iters           << "\n"
+        meta << "bucket:     " << bucket_no << "\n"
+             << "signature:  " << signature << "\n"
+             << "first_iter: " << iters << "\n"
              << "method:     " << METHOD_NAMES[method] << "\n"
-             << "signal:     " << sig             << "\n"
-             << "signal_name:" << strsignal(sig)  << "\n"
-             << "input_file: " << bin_path        << "\n"
-             << "reproduce:  " << g_target << " " << bin_path << "\n";
+             << "signal:     " << sig << " (" << strsignal(sig) << ")\n"
+             << "reproduce:  " << g_target << " " << stem << ".bin\n\n"
+             << "---- ASAN report ----\n" << report << "\n";
     }
 }
 
@@ -217,8 +257,8 @@ void fuzzer_worker(int           id,
     generator gen;
     mt19937   rng{random_device{}()};
     string thread_input = working_dir + "/input_t" + to_string(id) + ".bin";
+    string asan_log = working_dir + "/asan_t" + to_string(id) + ".log";
 
-    // ← NEW: this worker's OWN coverage map (no sharing, no lock anywhere)
     CoverageTracker cov(mode);
     if (mode != CoverageMode::NONE) cov.setup();
 
@@ -228,6 +268,7 @@ void fuzzer_worker(int           id,
     // worker's __AFL_SHM_ID, and hand it to execve() in run_target.
     // shm_env/sz_env must outlive every fork, so they live for the whole worker.
     string shm_env = "__AFL_SHM_ID=" + to_string(cov.shm_id);
+    string asan_env = "ASAN_OPTIONS=abort_on_error=1:symbolize=0:detect_leaks=0";
     string sz_env  = "AFL_MAP_SIZE=" + to_string(AFL_MAP_SIZE);
     vector<char*> envp;
     for (char** e = environ; *e; ++e) envp.push_back(*e);
@@ -235,6 +276,7 @@ void fuzzer_worker(int           id,
         envp.push_back(shm_env.data());
         envp.push_back(sz_env.data());
     }
+    envp.push_back(asan_env.data());
     envp.push_back(nullptr);
 
     while (!should_stop) {
@@ -282,7 +324,7 @@ void fuzzer_worker(int           id,
 
         // ── Run target + collect coverage ─────────────────────────────────────
         // ← CHANGED: pass this worker's own tracker + prebuilt env
-        RunResult r = run_target(g_target, thread_input, mode, cov, envp.data());
+        RunResult r = run_target(asan_log, g_target, thread_input, mode, cov, envp.data());
 
         // ── Add to corpus if new coverage ─────────────────────────────────────
         if (r.new_coverage && !r.crashed) {
@@ -291,15 +333,28 @@ void fuzzer_worker(int           id,
 
         // ── Handle crash ──────────────────────────────────────────────────────
         if (r.crashed) {
-            save_crash(thread_input, method, iters, r.sig);
+            // read the report this thread's child just wrote
+            std::string report;
+            { std::ifstream f(asan_log); std::stringstream ss; ss << f.rdbuf(); report = ss.str(); }
+            std::string sig = crash_signature(report);
 
-            lock_guard<mutex> lk(cout_mtx);
-            cout << "\n[CRASH #" << total_crashes.load() << "]"
-                 << " Thread=" << id
-                 << " Iter=" << iters
-                 << " Method=" << METHOD_NAMES[method]
-                 << " Signal=" << r.sig << " (" << strsignal(r.sig) << ")"
-                 << endl;
+            bool is_new; size_t bucket_no;
+            {
+                std::lock_guard<std::mutex> lk(g_bucket_mtx);
+                int& c = g_buckets[sig];
+                is_new = (c == 0);
+                c++;
+                bucket_no = g_buckets.size();
+            }
+
+            if (is_new) {                                   // first time we've seen THIS bug
+                save_crash(thread_input, method, iters, r.sig, report, sig, bucket_no);
+                std::lock_guard<std::mutex> lk(cout_mtx);
+                cout << "\n[NEW BUG #" << bucket_no << "] " << sig
+                    << "  (thread " << id << ", " << METHOD_NAMES[method] << ")" << endl;
+                g_distinct_bugs++;
+            }
+            // duplicate → already counted, not saved, not printed
         }
 
         // ── Stats (thread 0 only) ─────────────────────────────────────────────
@@ -313,7 +368,7 @@ void fuzzer_worker(int           id,
             cout << "[*] iters=" << iters
                  << " | edges="   << edges
                  << " | corpus="  << corp_sz
-                 << " | crashes=" << total_crashes.load()
+                 << " | bugs=" << g_distinct_bugs.load()
                  << " | method="  << METHOD_NAMES[method] << endl
                  << "          \r" << flush;
         }
