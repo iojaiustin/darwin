@@ -50,7 +50,7 @@ void generator::generate_surgery_seed(std::vector<uint8_t>& buffer, const std::v
         if(zone.type == ZoneType::HEADER || zone.type == ZoneType::NUMERIC || zone.type == ZoneType::TEXT   || zone.type == ZoneType::DATA){
                 Chunk aux = zone;
                 if (!bind_zone(aux, buffer)) continue;
-                m.surgery(aux, 1);
+                m.surgery(buffer, aux, 1);
         }
     }
 }
@@ -76,10 +76,10 @@ void generator::generate_chaos_seed(std::vector<uint8_t>& buffer, const std::vec
         if (!bind_zone(zone, buffer)) continue;
 
         int r = static_cast<int>(rng() % 100);
-        if (r < 25) m.boundary(zone, 2);
-        else if (r < 50) m.null_injection(zone);
-        else if (r < 75) m.format_string(zone,dictionary_index);
-        else m.endianness(zone);
+        if (r < 25) m.boundary(buffer, zone, 2);
+        else if (r < 50) m.null_injection(buffer, zone);
+        else if (r < 75) m.format_string(buffer, zone,dictionary_index);
+        else m.endianness(buffer, zone);
     }
 }
 
@@ -90,7 +90,7 @@ void generator::generate_boundary_seed(std::vector<uint8_t>& buffer, const std::
     for(auto aux_zone: zones){
         if (!bind_zone(aux_zone, buffer)) continue;
         if (aux_zone.type == ZoneType::NUMERIC) {
-            m.boundary(aux_zone, 1); 
+            m.boundary(buffer, aux_zone, 1); 
         }
     }
 }
@@ -103,7 +103,7 @@ void generator::generate_deterministic_seed(std::vector<uint8_t>& buffer, std::v
         } 
         else continue;
         if (zone.type == ZoneType::HEADER || zone.type == ZoneType::NUMERIC) {
-            m.deterministic_walking(zone);
+            m.deterministic_walking(buffer, zone);
         }
     }
 }
@@ -115,7 +115,7 @@ void generator::generate_dictionary_attack_seed(std::vector<uint8_t>& buffer, st
         if(zone.type == ZoneType::TEXT){
             Chunk aux_zone = zone;
             if (!bind_zone(aux_zone, buffer)) continue;
-            m.dictionary_attack(aux_zone,dictionary_index);
+            m.dictionary_attack(buffer, aux_zone,dictionary_index);
         }
     }
 
@@ -128,7 +128,7 @@ void generator::generate_format_string_seed(std::vector<uint8_t>& buffer, std::v
         if (!bind_zone(zone, buffer)) continue;
 
         if(zone.type == ZoneType::TEXT){
-            m.format_string(zone,dictionary_index);
+            m.format_string(buffer, zone,dictionary_index);
         }
     }
 }
@@ -143,7 +143,7 @@ void generator::generate_null_injection_seed(std::vector<uint8_t>& buffer, std::
         else continue;
 
         if(zone.type == ZoneType::TEXT || zone.type == ZoneType::DATA){
-            m.null_injection(zone);
+            m.null_injection(buffer, zone);
         }
     }
 }
@@ -153,7 +153,7 @@ void generator::generate_endianness_seed(std::vector<uint8_t>& buffer, std::vect
     for(auto zone: zones){
         if(zone.start + zone.length <= buffer.size()) zone.data = &buffer[zone.start];
         else continue;
-        if(zone.type == ZoneType::NUMERIC) m.endianness(zone);
+        if(zone.type == ZoneType::NUMERIC) m.endianness(buffer, zone);
     }
 }
 
@@ -198,7 +198,7 @@ void generator::generate_interest_value_seed(std::vector<uint8_t>& buffer, std::
         if (zone.type == ZoneType::TEXT || zone.type == ZoneType::DATA) {
             // Putem adăuga o probabilitate, să nu injectăm în TOATE zonele deodată
             if (rng() % 10 < 4) {
-                m.mutate_interest_8(zone);
+                m.mutate_interest_8(buffer, zone);
             }
         }
     }

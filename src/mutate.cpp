@@ -3,274 +3,175 @@
 
 using namespace std;
 
-void mutator::mutate_bit_flip(Chunk& zone) {
-        if(zone.data != nullptr && zone.length > 0){
-            uniform_int_distribution<> byte_dist(0, zone.length - 1); //Finds a random byte
-            size_t target_byte = byte_dist(gen);
-
-            uniform_int_distribution<> bit_dist(0, 7);  //Find a random bit inside the byte
-            int target_bit = bit_dist(gen);
-
-            zone.data[target_byte] ^= (1 << target_bit); //Flips the bit into its opposite value
-            }
+void mutator::mutate_bit_flip(std::vector<uint8_t>& buffer, const Chunk& zone) {
+    if (zone.length == 0 || zone.start + zone.length > buffer.size()) return;
+    size_t target_byte = uniform_int_distribution<size_t>(0, zone.length - 1)(gen);
+    int    target_bit  = uniform_int_distribution<>(0, 7)(gen);
+    buffer[zone.start + target_byte] ^= static_cast<uint8_t>(1u << target_bit);
 }
 
-void mutator::mutate_bit_arithmetic(Chunk& zone) {
-    if (zone.data != nullptr && zone.length > 0) {
-
-        uniform_int_distribution<> byte_dist(0, zone.length - 1); //Finds a random byte
-        size_t target_byte = byte_dist(gen);
-
-        uniform_int_distribution<> arith_dist(-10, 10); //Finds a random value between -10 and 10
-        int arith_value = arith_dist(gen);
-
-        zone.data[target_byte] += arith_value; //Adds the value to the byte, allowing for overflow
-    }
+void mutator::mutate_bit_arithmetic(std::vector<uint8_t>& buffer, const Chunk& zone) {
+    if (zone.length == 0 || zone.start + zone.length > buffer.size()) return;
+    size_t target_byte  = uniform_int_distribution<size_t>(0, zone.length - 1)(gen);
+    int    arith_value  = uniform_int_distribution<>(-10, 10)(gen);
+    buffer[zone.start + target_byte] =
+        static_cast<uint8_t>(buffer[zone.start + target_byte] + arith_value);
 }
 
-void mutator::trigger_overflow(Chunk& zone) {
-    if (zone.data != nullptr && zone.length > 0) {
-        uniform_int_distribution<> byte_dist(0, zone.length - 1); //Finds a random byte
-        size_t target_byte = byte_dist(gen);
-
-        zone.data[target_byte] = 0xFF; //Sets the byte to 255, which is the maximum value for a uint8_t, causing an overflow if incremented further
-    }
+void mutator::trigger_overflow(std::vector<uint8_t>& buffer, const Chunk& zone) {
+    if (zone.length == 0 || zone.start + zone.length > buffer.size()) return;
+    size_t target_byte = uniform_int_distribution<size_t>(0, zone.length - 1)(gen);
+    buffer[zone.start + target_byte] = 0xFF;
 }
 
-void mutator::mutate_interest_8(Chunk& zone) {
-    if (!zone.data || zone.length == 0) return;
-    static const uint8_t interesting_8[] = {
-        0x00, 0xFF, 0x7F, 0x80,
-        0x58,                 
-        0x25, 0x41, 0x21 
-    };
-
-    size_t index = uniform_int_distribution<size_t>(0, zone.length - 1)(gen);
-    size_t val_idx = uniform_int_distribution<size_t>(0, (sizeof(interesting_8) / sizeof(uint8_t)) - 1)(gen);
-    
-    zone.data[index] = interesting_8[val_idx];
+void mutator::mutate_interest_8(std::vector<uint8_t>& buffer, const Chunk& zone) {
+    if (zone.length == 0 || zone.start + zone.length > buffer.size()) return;
+    static const uint8_t interesting_8[] = { 0x00, 0xFF, 0x7F, 0x80, 0x58, 0x25, 0x41, 0x21 };
+    size_t index   = uniform_int_distribution<size_t>(0, zone.length - 1)(gen);
+    size_t val_idx = uniform_int_distribution<size_t>(0, (sizeof(interesting_8)/sizeof(uint8_t)) - 1)(gen);
+    buffer[zone.start + index] = interesting_8[val_idx];
 }
 
-void mutator::mutate_interest_16(Chunk& zone) {
-    if (!zone.data || zone.length < 2) return;
-
-    static const uint16_t interesting_16[] = {0, 1, 32768, 32767, 65535};
-
-    size_t index = uniform_int_distribution<size_t>(0, zone.length-2)(gen);
-    uint16_t value = interesting_16[uniform_int_distribution<size_t>(0, 4)(gen)];
-    memcpy(zone.data + index, &value, 2);
+void mutator::mutate_interest_16(std::vector<uint8_t>& buffer, const Chunk& zone) {
+    if (zone.length < 2 || zone.start + zone.length > buffer.size()) return;
+    static const uint16_t interesting_16[] = {0,1,32768,32767,65535};
+    size_t index = uniform_int_distribution<size_t>(0, zone.length - 2)(gen);
+    uint16_t value = interesting_16[uniform_int_distribution<size_t>(0,4)(gen)];
+    memcpy(&buffer[zone.start + index], &value, 2);
 }
 
-void mutator::mutate_interest_32(Chunk& zone) {
-    if(!zone.data || zone.length < 4) return;
-
-    static const uint32_t interesting_32[] = {0x00000000, 0xFFFFFFFF, 0x7FFFFFFF, 0x80000000, 0x40000000, 0xFFFF0000, 0x0000FFFF};
-
+void mutator::mutate_interest_32(std::vector<uint8_t>& buffer, const Chunk& zone) {
+    if (zone.length < 4 || zone.start + zone.length > buffer.size()) return;
+    static const uint32_t interesting_32[] = {0x00000000,0xFFFFFFFF,0x7FFFFFFF,0x80000000,0x40000000,0xFFFF0000,0x0000FFFF};
     size_t offset = uniform_int_distribution<size_t>(0, zone.length - 4)(gen);
     uint32_t value = interesting_32[uniform_int_distribution<size_t>(0, 6)(gen)];
-    memcpy(zone.data + offset, &value, 4);
+    memcpy(&buffer[zone.start + offset], &value, 4);
 }
 
-void mutator::boundary(Chunk& zone, int intensity) {
-    if (!zone.data || zone.length == 0) return;
+void mutator::boundary(std::vector<uint8_t>& buffer, const Chunk& zone, int intensity) {
+    if (zone.length == 0 || zone.start + zone.length > buffer.size()) return;
     for (int i = 0; i < intensity; ++i) {
-        if (zone.length >= 4) {
-            mutate_interest_32(zone);
-        } 
-        else if (zone.length >= 2) {
-            mutate_interest_16(zone);
-        } 
-        else {
-            mutate_interest_8(zone);
-        }
+        if (zone.length >= 4)      mutate_interest_32(buffer, zone);
+        else if (zone.length >= 2) mutate_interest_16(buffer, zone);
+        else                       mutate_interest_8(buffer, zone);
     }
 }
 
-void mutator::mutate_block_overwrite(Chunk& zone, const std::vector<uint8_t>& source){
-    if(!zone.data || zone.length == 0 || source.empty()) return;
+void mutator::mutate_block_overwrite(std::vector<uint8_t>& buffer, const Chunk& zone,
+                                     const std::vector<uint8_t>& source) {
+    if (zone.length == 0 || source.empty() || zone.start + zone.length > buffer.size()) return;
     size_t modified = min(zone.length, source.size());
-    memcpy(zone.data, source.data(), modified);
+    memcpy(&buffer[zone.start], source.data(), modified);
 }
 
-void mutator::endianness(Chunk& zone) {
-    if (!zone.data || zone.length < 2) return;
-
+void mutator::endianness(std::vector<uint8_t>& buffer, const Chunk& zone) {
+    if (zone.length < 2 || zone.start + zone.length > buffer.size()) return;
     if (zone.length >= 4 && uniform_int_distribution<>(0, 1)(gen)) {
-
-        uniform_int_distribution<size_t> pos_dist(0, zone.length - 4);
-        size_t pos = pos_dist(gen);
-        std::swap(zone.data[pos], zone.data[pos + 3]);
-        std::swap(zone.data[pos + 1], zone.data[pos + 2]);
-    } 
-    else {
-        uniform_int_distribution<size_t> pos_dist(0, zone.length - 2);
-        size_t pos = pos_dist(gen);
-        std::swap(zone.data[pos], zone.data[pos + 1]);
+        size_t pos = uniform_int_distribution<size_t>(0, zone.length - 4)(gen);
+        std::swap(buffer[zone.start + pos],     buffer[zone.start + pos + 3]);
+        std::swap(buffer[zone.start + pos + 1], buffer[zone.start + pos + 2]);
+    } else {
+        size_t pos = uniform_int_distribution<size_t>(0, zone.length - 2)(gen);
+        std::swap(buffer[zone.start + pos], buffer[zone.start + pos + 1]);
     }
 }
 
-
-
-void mutator::surgery(Chunk& zone, int intensity) {
-    if (!zone.data || zone.length == 0) return;
-
+void mutator::surgery(std::vector<uint8_t>& buffer, const Chunk& zone, int intensity) {
+    if (zone.length == 0 || zone.start + zone.length > buffer.size()) return;
     for (int i = 0; i < intensity; ++i) {
-        uniform_int_distribution<> tool_dist(0, 5);
-        int choice = tool_dist(gen);
-
-        switch(choice) {
-            case 0: mutate_bit_flip(zone); break;
-            case 1: mutate_bit_arithmetic(zone); break;
-            case 2: trigger_overflow(zone); break;
-            case 3: mutate_interest_8(zone); break;
-            case 4: mutate_interest_16(zone); break;
-            case 5: mutate_interest_32(zone); break;
+        switch (uniform_int_distribution<>(0,5)(gen)) {
+            case 0: mutate_bit_flip(buffer, zone);       break;
+            case 1: mutate_bit_arithmetic(buffer, zone); break;
+            case 2: trigger_overflow(buffer, zone);      break;
+            case 3: mutate_interest_8(buffer, zone);     break;
+            case 4: mutate_interest_16(buffer, zone);    break;
+            case 5: mutate_interest_32(buffer, zone);    break;
         }
     }
 }
 
-void mutator::havoc(std::vector<uint8_t>& buffer, Chunk& zone, int intensity) {
-    if (!zone.data || zone.length == 0) return;
+void mutator::havoc(std::vector<uint8_t>& buffer, const Chunk& zone, int intensity) {
+    if (zone.length == 0 || zone.start + zone.length > buffer.size()) return;
 
-    // Rulăm un număr de mutații egal cu intensity
     for (int i = 0; i < intensity; ++i) {
-        // Am mărit distrubuția la 10 pentru a include și cloning/trimming
-        uniform_int_distribution<> tool_dist(0, 10); 
-        int choice = tool_dist(gen);
-
-        size_t dictionary_index=0;
-
-        switch(choice) {
-            case 0: mutate_bit_flip(zone); break;
-            case 1: mutate_bit_arithmetic(zone); break;
-            case 2: mutate_interest_32(zone); break;
-            case 3: null_injection(zone); break;
-            case 4: format_string(zone,dictionary_index); break;
-            case 5: endianness(zone); break;
-            case 6: trigger_overflow(zone); break;
-            case 7: mutate_interest_16(zone); break;
-            case 8: mutate_interest_8(zone); break;
-            
-            // Aici apelăm funcțiile noi care folosesc intensity sau buffer-ul
-            case 9: 
-                boundary(zone, intensity); 
-                break;
-            case 10:
-                block_cloning(buffer, zone);
-                // ── CRITICAL FIX ──────────────────────────────────────
-                // block_cloning called buffer.insert() which may have
-                // reallocated buffer's internal array. zone.data now
-                // points to freed memory. Rebuild it before the next
-                // iteration of this loop touches zone.data again.
-                if (zone.start + zone.length <= buffer.size())
-                    zone.data = &buffer[zone.start];
-                else
-                    zone.data = nullptr;
-                // ──────────────────────────────────────────────────────
-                break;
+        int choice = uniform_int_distribution<>(0, 10)(gen);
+        size_t dictionary_index = 0;
+        switch (choice) {
+            case 0:  mutate_bit_flip(buffer, zone);              break;
+            case 1:  mutate_bit_arithmetic(buffer, zone);        break;
+            case 2:  mutate_interest_32(buffer, zone);           break;
+            case 3:  null_injection(buffer, zone);               break;
+            case 4:  format_string(buffer, zone, dictionary_index); break;
+            case 5:  endianness(buffer, zone);                   break;
+            case 6:  trigger_overflow(buffer, zone);             break;
+            case 7:  mutate_interest_16(buffer, zone);           break;
+            case 8:  mutate_interest_8(buffer, zone);            break;
+            case 9:  boundary(buffer, zone, intensity);          break;
+            // block_cloning may grow buffer; buffer only ever grows here, and every
+            // op above re-checks zone.start+zone.length <= buffer.size() on entry,
+            // so there is nothing to "rebuild" — no raw pointer survives the call.
+            case 10: block_cloning(buffer, zone);                break;
         }
     }
 }
-
-
 
 // One step of a deterministic walk: flips one bit of one byte and nudges
-// another byte by +1 or -1. Each call produces a different mutated buffer
-// (the old version XORed each bit twice and added/subtracted 1 then restored
-// the original, so it always returned the input unchanged).
-// A full sweep (every bit of every byte) needs the caller to call this
-// repeatedly or to drive a per-bit loop from the worker.
-void mutator::deterministic_walking(Chunk& zone) {
-    if (!zone.data || zone.length == 0) return;
-
+// another byte by +1 or -1.
+void mutator::deterministic_walking(std::vector<uint8_t>& buffer, const Chunk& zone) {
+    if (zone.length == 0 || zone.start + zone.length > buffer.size()) return;
     size_t bit_byte = uniform_int_distribution<size_t>(0, zone.length - 1)(gen);
     int    bit      = uniform_int_distribution<int>(0, 7)(gen);
-    zone.data[bit_byte] ^= static_cast<uint8_t>(1u << bit);
+    buffer[zone.start + bit_byte] ^= static_cast<uint8_t>(1u << bit);
 
     size_t arith_byte = uniform_int_distribution<size_t>(0, zone.length - 1)(gen);
     int    delta      = uniform_int_distribution<int>(0, 1)(gen) ? 1 : -1;
-    zone.data[arith_byte] = static_cast<uint8_t>(zone.data[arith_byte] + delta);
+    buffer[zone.start + arith_byte] =
+        static_cast<uint8_t>(buffer[zone.start + arith_byte] + delta);
 }
 
-void mutator::dictionary_attack(Chunk& zone, size_t& dictionary_index) {
-    if (!zone.data || zone.length == 0) return;
-
+void mutator::dictionary_attack(std::vector<uint8_t>& buffer, const Chunk& zone, size_t& dictionary_index) {
+    if (zone.length == 0 || zone.start + zone.length > buffer.size()) return;
     static const std::vector<std::string> payloads = {
-        "X", 
-        "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", 
-        "%s%s%s%s",
-        "ADMIN", 
-        "USER", "ROOT", 
-        "GUEST", 
-        "%s%s%s", 
-        "\0", 
-        "1234", 
-        "DEBUG" //mai adauga
+        "X", "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", "%s%s%s%s",
+        "ADMIN", "USER", "ROOT", "GUEST", "%s%s%s", "\0", "1234", "DEBUG"
     };
-    const std::string& payload = payloads[dictionary_index];
-
+    const std::string& payload = payloads[dictionary_index % payloads.size()];   // FIX: modulo on lookup
     size_t copy_len = std::min(zone.length, payload.length());
-    memcpy(zone.data, payload.c_str(), copy_len);
-
+    memcpy(&buffer[zone.start], payload.c_str(), copy_len);
     dictionary_index = (dictionary_index + 1) % payloads.size();
 }
 
-void mutator::format_string(Chunk& zone, size_t& dictionary_index){
-    if(!zone.data || zone.length == 0) return;
-
+void mutator::format_string(std::vector<uint8_t>& buffer, const Chunk& zone, size_t& dictionary_index) {
+    if (zone.length == 0 || zone.start + zone.length > buffer.size()) return;
     static const std::vector<std::string> payloads = {
-        "%s%s%s%s%s%s%s%s",
-        "%x%x%x%x%x%x%x%x", 
-        "%n%n%n%n%n",
-        "%1000000d",
-        "%p %p %p %p" //mai adauga
+        "%s%s%s%s%s%s%s%s", "%x%x%x%x%x%x%x%x", "%n%n%n%n%n", "%1000000d", "%p %p %p %p"
     };
-
     const std::string& payload = payloads[dictionary_index % payloads.size()];
-
     size_t copy_len = std::min(zone.length, payload.length());
-    memcpy(zone.data, payload.c_str(), copy_len);
-
+    memcpy(&buffer[zone.start], payload.c_str(), copy_len);
     dictionary_index = (dictionary_index + 1) % payloads.size();
 }
 
-void mutator::null_injection(Chunk& zone){
-    if(zone.data != nullptr && zone.length > 0){
-        uniform_int_distribution<> dist(0,zone.length-1);
-        size_t offset = dist(gen);
-        zone.data[offset] = 0x00;
-    }
+void mutator::null_injection(std::vector<uint8_t>& buffer, const Chunk& zone) {
+    if (zone.length == 0 || zone.start + zone.length > buffer.size()) return;
+    size_t offset = uniform_int_distribution<size_t>(0, zone.length - 1)(gen);
+    buffer[zone.start + offset] = 0x00;
 }
 
-void mutator::block_trimming(std::vector<uint8_t>& buffer, Chunk& zone) {
+void mutator::block_trimming(std::vector<uint8_t>& buffer, const Chunk& zone) {
     if (buffer.empty() || zone.length == 0) return;
-    // The erase range must lie inside the buffer; a stale zone would run past end.
     if (zone.start + zone.length > buffer.size()) return;
-    uniform_int_distribution<> dist(1, zone.length);
-    size_t trim_len = dist(gen);
-
-    uniform_int_distribution<> pos_dist(0, zone.length - trim_len);
-    size_t start_pos = zone.start + pos_dist(gen);
-
+    size_t trim_len  = uniform_int_distribution<size_t>(1, zone.length)(gen);
+    size_t start_pos = zone.start + uniform_int_distribution<size_t>(0, zone.length - trim_len)(gen);
     buffer.erase(buffer.begin() + start_pos, buffer.begin() + start_pos + trim_len);
 }
 
-void mutator::block_cloning(std::vector<uint8_t>& buffer, Chunk& zone) {
+void mutator::block_cloning(std::vector<uint8_t>& buffer, const Chunk& zone) {
     if (buffer.empty() || zone.length == 0) return;
-    // The source fragment must lie inside the buffer; a stale zone would read past end.
     if (zone.start + zone.length > buffer.size()) return;
-
-    uniform_int_distribution<> len_dist(1, zone.length);
-    size_t clone_len = len_dist(gen);
-
-    uniform_int_distribution<> pos_dist(0, zone.length - clone_len);
-    size_t start_pos = zone.start + pos_dist(gen);
-
+    size_t clone_len = uniform_int_distribution<size_t>(1, zone.length)(gen);
+    size_t start_pos = zone.start + uniform_int_distribution<size_t>(0, zone.length - clone_len)(gen);
     std::vector<uint8_t> fragment(buffer.begin() + start_pos, buffer.begin() + start_pos + clone_len);
-
-    uniform_int_distribution<> insert_dist(0, buffer.size());
-    size_t insert_pos = insert_dist(gen);
-
+    size_t insert_pos = uniform_int_distribution<size_t>(0, buffer.size())(gen);
     buffer.insert(buffer.begin() + insert_pos, fragment.begin(), fragment.end());
 }
-

@@ -82,7 +82,7 @@ std::atomic<bool>   should_stop(false);     // set by timeout thread or SIGINT
 extern char** environ;
 static std::string g_qemu_abs;
 
-
+static std::mutex g_fork_mtx; 
 
 
 // Corpus — thread-safe internally.
@@ -116,7 +116,11 @@ RunResult run_target(const string& target_abs, const string& input_file,
 {
     if (mode != CoverageMode::NONE) cov.clear_map();   // own map — no lock
 
-    pid_t pid = fork();
+    pid_t pid;
+    {
+        std::lock_guard<std::mutex> lk(g_fork_mtx);
+        pid = fork();
+    }
     if (pid < 0) return {false, false, 0};
 
     if (pid == 0) {
@@ -160,6 +164,8 @@ static std::string which(const char* name){
         std::string cand = dir + "/" + name;
         if (access(cand.c_str(), X_OK) == 0) return cand;
     }
+
+    return {};
 }
 
 
