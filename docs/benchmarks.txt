@@ -1,0 +1,17 @@
+DARWIN BENCHMARKS
+=================
+Append one block per run. Newest at the bottom.
+
+
+[2026-12-09] NOVEL-05 CMPLOG / input-to-state
+----------------------------------------------
+Target : target_hard, gate `tag == 0xCAFEBABE` at offset 20 -> parse_magic overflow
+Setup  : SanCov mode, 12 threads, seed_hard.bin (24 bytes)
+
+Control (no cmplog):  168,000 iters | 5 bugs | gate never opened
+CMPLOG enabled     :  gate opened ~10,000 iters (seconds) | 6-8 bugs
+
+addr2line (cmplog-only crashes): parse_magic:130/134, gate main:209
+                                 -> absent from control run
+
+Result: input-to-state reaches a ~2^-32 gate blind mutation cannot.

@@ -1,37 +1,28 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// fuzzer_lin.cpp  —  Linux fuzzer with coverage feedback + math solver
+// fuzzer_lin.cpp — Linux coverage-guided fuzzer
 //
-// What changed from the original:
+// Components:
+//   CoverageTracker (coverage.hpp)  Shared-memory coverage bitmap, read after
+//                                   each run. QEMU mode wraps the target in
+//                                   afl-qemu-trace; SanCov mode runs an
+//                                   instrumented binary directly.
+//   Corpus (corpus.hpp)             Inputs that reached new coverage. Workers
+//                                   mutate from it.
+//   Mutation (mutate.*, seed_gen.*) 13 strategies, one picked per iteration.
+//   Crash buckets                   Crashes are bucketed by an ASAN-derived
+//                                   signature; the first input of each bucket
+//                                   is saved to <output>/crashes/.
+//   StallDetector + solver          Fires the angr solver when the edge count
+//                                   stops growing. Edge count is not wired into
+//                                   the loop yet, so it fires on a timer
+//                                   (see docs/TODO.md, BUG-15).
 //
-//   1. CoverageTracker (coverage.hpp)
-//      Shared-memory bitmap read after every execution.
-//      QEMU mode: wraps target with afl-qemu-trace (no recompile needed).
-//      SanCov mode: runs instrumented binary directly.
-//
-//   2. Corpus (corpus.hpp)
-//      Growing set of inputs that found new coverage.
-//      Workers mutate from corpus entries instead of always the seed.
-//
-//   3. StallDetector (stall_detector.hpp)
-//      Thread 0 checks edge growth once per minute.
-//      After STALL_MINUTES (default 15) with no progress, fires the solver.
-//
-//   4. SolverBridge (solver_bridge.hpp + solver.py)
-//      Calls angr+Z3 to find an input that bypasses blocking conditionals.
-//      Solution is injected into the corpus so mutations can build on it.
-//
-//   5. Fuzzer no longer exits on first crash.
-//      Crashes are accumulated in output_dir/crashes/ for the whole job.
-//      Clean exit happens on --timeout or SIGINT.
-//
-//   6. Crash counter is now std::atomic<int> (was plain int — data race).
-//
-//   7. Exit summary JSON printed to stdout on clean exit.
-//      Used by the Python orchestration layer to read job results.
+// Runs until --timeout (0 = forever), then prints a JSON summary to stdout.
 //
 // Usage:
-//   ./fuzzer --target <binary> --seed <file> --output <dir>
-//            [--mode qemu|sancov] [--timeout <seconds>] [--solver-timeout <s>]
+//   ./fuzzer_portable --target <binary> --seed <file> --output <dir>
+//            [--mode qemu|sancov] [--threads N] [--timeout <sec>]
+//            [--solver-timeout <sec>]
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <iostream>
@@ -47,17 +38,14 @@
 #include <chrono>
 #include <sstream>
 #include <random>
-
 #include <unistd.h>
 #include <fcntl.h>
-#include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/resource.h>
 #include <signal.h>
 #include <limits.h>
 #include <unordered_map>
-#include <sstream>
 
 #include "mutate.hpp"
 #include "seed_scanner.hpp"
@@ -66,20 +54,15 @@
 #include "corpus.hpp"
 #include "stall_detector.hpp"
 #include "solver_bridge.hpp"
+#include "cmplog_fuzzer.hpp"
 
 using namespace std;
 
 // ── Globals ───────────────────────────────────────────────────────────────────
 std::mutex          cout_mtx;
 std::atomic<long long> global_iterations(0);
-std::atomic<int>    total_crashes(0);       // was plain int — now atomic
-std::atomic<bool>   should_stop(false);     // set by timeout thread or SIGINT
-
-// Coverage tracker — single instance shared by all threads.
-// Threads lock coverage_mtx before calling has_new_coverage() / total_edges_seen().
-//CoverageTracker*    g_cov     = nullptr;
-//std::mutex          coverage_mtx;
-
+std::atomic<int>    total_crashes(0);       // every crash, not just new buckets
+std::atomic<bool>   should_stop(false);     // set by the timeout thread
 
 extern char** environ;
 static std::string g_qemu_abs;
@@ -96,6 +79,7 @@ Corpus*             g_corpus  = nullptr;
 // Paths set in main(), read-only in workers.
 std::string         g_output_dir;
 std::string         g_target;
+std::string         g_cmplog_bin;
 
 const char* METHOD_NAMES[] = {
     "surgery", "havoc", "chaos", "boundary", "deterministic",
@@ -112,7 +96,7 @@ const int NUM_METHODS = 13;
 // Returns a struct with:
 //   crashed      — true if the child was killed by a signal
 //   new_coverage — true if at least one new edge was hit
-//   sig          — the signal number (0 if clean exit)extern char** environ;
+//   sig          — the signal number (0 if clean exit)
 struct RunResult { bool crashed; bool new_coverage; int sig; };
 
 RunResult run_target(const string& asan_log,
@@ -180,6 +164,12 @@ static std::string which(const char* name){
     return {};
 }
 
+
+
+
+
+
+
 static std::string crash_signature(const std::string& r) {
     // bug class: "AddressSanitizer: <class>"
     std::string klass = "nosan";
@@ -221,7 +211,7 @@ static std::string crash_signature(const std::string& r) {
 
 // ── save_crash() ──────────────────────────────────────────────────────────────
 // Save the crashing input to output_dir/crashes/ with metadata.
-// Uses total_crashes (atomic) as a sequence number.
+// The bucket number names the output files.
 void save_crash(const string& thread_input, int method, long long iters, int sig,
                 const string& report, const string& signature, size_t bucket_no)
 {
@@ -259,17 +249,24 @@ void fuzzer_worker(int           id,
     string thread_input = working_dir + "/input_t" + to_string(id) + ".bin";
     string asan_log = working_dir + "/asan_t" + to_string(id) + ".log";
 
+    CmpLog cmp(g_cmplog_bin);
+    bool use_cmplog = !g_cmplog_bin.empty();
+    if (use_cmplog) cmp.setup();
+
+    std::string cmp_env = "__CMPLOG_SHM_ID=" + std::to_string(cmp.shm_id);
+
     CoverageTracker cov(mode);
     if (mode != CoverageMode::NONE) cov.setup();
 
-    // ← NEW: build the child's environment ONCE, here in the parent.
+    // Build the child's environment once, in the parent.
     // The child (after fork) must do zero allocation to stay fork-safe, so we
     // can't setenv() in it. We prebuild an envp array = current environ + this
     // worker's __AFL_SHM_ID, and hand it to execve() in run_target.
     // shm_env/sz_env must outlive every fork, so they live for the whole worker.
     string shm_env = "__AFL_SHM_ID=" + to_string(cov.shm_id);
     string asan_env = "ASAN_OPTIONS=abort_on_error=1:symbolize=0:detect_leaks=0";
-    string sz_env  = "AFL_MAP_SIZE=" + to_string(AFL_MAP_SIZE);
+    string sz_env  = "AFL_MAP_SIZE=" + to_string(AFL_MAP_SIZE);    
+    
     vector<char*> envp;
     for (char** e = environ; *e; ++e) envp.push_back(*e);
     if (mode != CoverageMode::NONE) {
@@ -277,6 +274,7 @@ void fuzzer_worker(int           id,
         envp.push_back(sz_env.data());
     }
     envp.push_back(asan_env.data());
+    if (use_cmplog) envp.push_back(cmp_env.data());
     envp.push_back(nullptr);
 
     while (!should_stop) {
@@ -323,16 +321,45 @@ void fuzzer_worker(int           id,
         long long iters = ++global_iterations;
 
         // ── Run target + collect coverage ─────────────────────────────────────
-        // ← CHANGED: pass this worker's own tracker + prebuilt env
+        // Run with this worker's own tracker and prebuilt environment.
         RunResult r = run_target(asan_log, g_target, thread_input, mode, cov, envp.data());
 
-        // ── Add to corpus if new coverage ─────────────────────────────────────
+        auto handle_crash = [&](long long iters, int method, int sig) {
+            std::string report;
+            { std::ifstream f(asan_log); std::stringstream ss; ss << f.rdbuf(); report = ss.str(); }
+            std::string sigk = crash_signature(report);
+            bool is_new; size_t bucket_no;
+            { std::lock_guard<std::mutex> lk(g_bucket_mtx);
+            int& c = g_buckets[sigk]; is_new = (c == 0); c++; bucket_no = g_buckets.size(); }
+            if (is_new) {
+                g_distinct_bugs++;
+                save_crash(thread_input, method, iters, sig, report, sigk, bucket_no);
+                std::lock_guard<std::mutex> lk(cout_mtx);
+                cout << "\n[NEW BUG #" << bucket_no << "] " << sigk
+                    << "  (thread " << id << ", " << METHOD_NAMES[method] << ")" << endl;
+            }
+        };
+
+        if (r.crashed) handle_crash(iters, method, r.sig);
+
         if (r.new_coverage && !r.crashed) {
             g_corpus->add(current);
+            if (use_cmplog) {
+                cmp_log* log = cmp.harvest(thread_input, envp.data());
+                i2s_splice(current, log, [&](std::vector<uint8_t>& mut) {
+                    { std::ofstream o(thread_input, std::ios::binary);
+                    o.write((char*)mut.data(), mut.size()); }
+                    RunResult rr = run_target(asan_log, g_target, thread_input, mode, cov, envp.data());
+                    if      (rr.crashed)       handle_crash(iters, method, rr.sig);  // splice-found bug, deduped same way
+                    else if (rr.new_coverage)  g_corpus->add(mut);
+                });
+            }
         }
 
         // ── Handle crash ──────────────────────────────────────────────────────
+        /*
         if (r.crashed) {
+            total_crashes++;
             // read the report this thread's child just wrote
             std::string report;
             { std::ifstream f(asan_log); std::stringstream ss; ss << f.rdbuf(); report = ss.str(); }
@@ -355,12 +382,11 @@ void fuzzer_worker(int           id,
                 g_distinct_bugs++;
             }
             // duplicate → already counted, not saved, not printed
-        }
+        }*/
 
         // ── Stats (thread 0 only) ─────────────────────────────────────────────
         if (id == 0 && iters % 500 == 0) {
-            // ← CHANGED: own tracker, no coverage_mtx. This is thread 0's view
-            // of coverage, not a global total (acceptable for a stat line).
+            // Thread 0's own coverage view (not a global total; fine for a stat line).
             size_t edges = (mode != CoverageMode::NONE) ? cov.total_edges_seen() : 0;  // own view
             size_t corp_sz = g_corpus->size();
 
@@ -392,7 +418,7 @@ void fuzzer_worker(int           id,
         }
     }
 
-    // ← NEW: release this worker's shm segment on exit
+    // Release this worker's shared-memory segment.
     if (mode != CoverageMode::NONE) cov.cleanup();
 }
 
@@ -402,7 +428,6 @@ void fuzzer_worker(int           id,
 void print_summary(long long runtime_sec) {
     cout << "\n{\"iterations\":"  << global_iterations.load()
          << ",\"crashes\":"       << total_crashes.load()
-         //<< ",\"edges\":"         << g_cov->total_edges_seen()
          << ",\"corpus_size\":"   << g_corpus->size()
          << ",\"runtime_seconds\":" << runtime_sec
          << "}" << endl;
@@ -433,6 +458,7 @@ Config parse_args(int argc, char** argv) {
             string m = argv[++i];
             cfg.mode = (m == "sancov") ? CoverageMode::SANCOV : CoverageMode::QEMU;
         }
+        else if (arg == "--cmplog") { g_cmplog_bin = argv[++i]; } 
     }
     if (cfg.target.empty() || cfg.seed.empty() || cfg.output_dir.empty()) {
         cerr << "Usage: ./fuzzer --target <bin> --seed <file> --output <dir>\n"
@@ -477,13 +503,12 @@ int main(int argc, char** argv) {
         if (z.type == ZoneType::DATA)    d++;
     }
 
-    // ── Setup coverage tracker ─────────────────────────────────────────────────
-    CoverageTracker cov(cfg.mode);
+    // ── Locate afl-qemu-trace (QEMU mode only) ────────────────────────────────
     if (cfg.mode != CoverageMode::NONE) {
         g_qemu_abs = which("afl-qemu-trace");
-        if (g_qemu_abs.empty()) { 
-            cerr << "[!] afl-qemu-trace not found in PATH"<<endl;
-            return 1; 
+        if (g_qemu_abs.empty()) {
+            cerr << "[!] afl-qemu-trace not found in PATH" << endl;
+            return 1;
         }
     }
 
@@ -525,7 +550,6 @@ int main(int argc, char** argv) {
     StallDetector stall;
 
     // ── Worker threads ─────────────────────────────────────────────────────────
-    if (cores == 0) cores = 2;
     vector<thread> workers;
     workers.reserve(cores);
     for (int i = 0; i < cores; i++) {
@@ -544,7 +568,8 @@ int main(int argc, char** argv) {
         this_thread::sleep_for(chrono::seconds(1));
 
         size_t edges = 0;
-        //{ lock_guard<mutex> lk(coverage_mtx); edges = cov.total_edges_seen(); }
+        // TODO(BUG-15): edge count is not wired in yet, so the stall detector
+        // sees 0 and fires on a timer.
 
         if (stall.update(edges)) {
             // Fuzzer is stuck. Invoke the math solver.

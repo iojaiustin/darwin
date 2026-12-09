@@ -127,6 +127,14 @@ static void __attribute__((noinline)) parse_marker(
     std::cout << "[vuln4] checksum=0x" << std::hex << (int)result << std::endl;
 }
 
+static void __attribute__((noinline)) parse_magic(const uint8_t* data, size_t /*size*/) {
+    char tiny[4];
+    memset(tiny, 0x00, sizeof(tiny));
+    std::cout << "[vuln6] magic matched — overflowing" << std::endl;
+    memcpy(tiny, data, 16);   // 16 into 4-byte buffer → stack overflow write
+    std::cout << "[vuln6] memcpy done" << std::endl;
+}
+
 // -----------------------------------------------------------------------
 // main
 // -----------------------------------------------------------------------
@@ -193,5 +201,22 @@ int main(int argc, char** argv) {
     std::cout << "[target_hard] Parsed OK"
               << " records=" << record_count
               << " datalen=" << data_length << std::endl;
+
+    uint32_t tag = 0;
+    memcpy(&tag, buf.data() + 24, 4);            // your 28-byte seed has 4 bytes here
+    if (tag == 0xCAFEBABE) {
+        char tiny[4];
+        memcpy(tiny, buf.data(), 32);            // overflow — the cmplog-only bug
+    }
+
+
+
+    if (size >= 24) {
+        uint32_t tag = 0;
+        memcpy(&tag, buf.data() + 20, 4);
+        if (tag == 0xCAFEBABE) {
+            parse_magic(buf.data(), size);
+        }
+    }
     return 0;
 }

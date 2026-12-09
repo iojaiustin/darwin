@@ -9,7 +9,7 @@ rezultate/
 
 # Build and run products
 build/
-docs/
+docs/TODO.md
 a.out
 *.o
 fuzzer_portable
