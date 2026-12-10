@@ -28,3 +28,9 @@ target/target_hard
 target/seed_easy.bin
 target/crash_DETECTED.bin
 crashes/crash_*.bin
+build/
+out/
+asan_t*.log
+*.log
+seed.bin
+*Zone.Identifier
