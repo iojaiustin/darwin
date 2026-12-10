@@ -44,6 +44,12 @@
 #include <cstdint>
 #include <cstring>
 
+
+
+extern "C" void darwin_forkserver_init(void);
+
+
+
 // -----------------------------------------------------------------------
 // Vulnerability 1 — called from main
 // record_count controls how many bytes get written into a 16-byte buffer
@@ -139,6 +145,7 @@ static void __attribute__((noinline)) parse_magic(const uint8_t* data, size_t /*
 // main
 // -----------------------------------------------------------------------
 int main(int argc, char** argv) {
+    darwin_forkserver_init();
     if (argc < 2) {
         std::cerr << "Usage: target_hard.exe <input.bin>" << std::endl;
         return 1;

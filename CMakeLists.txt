@@ -31,7 +31,7 @@ endif()
 add_executable(target_easy target/target_easy.cpp)
 target_include_directories(target_easy PRIVATE include)
 
-add_executable(target_hard target/target_hard.cpp)
+add_executable(target_hard target/target_hard.cpp src/darwin_forkserver.cpp)
 target_include_directories(target_hard PRIVATE include)
 
 add_executable(gen_seed target/gen_seed.cpp)

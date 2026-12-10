@@ -1,7 +1,5 @@
 DARWIN BENCHMARKS
 =================
-Append one block per run. Newest at the bottom.
-
 
 [2026-12-09] NOVEL-05 CMPLOG / input-to-state
 ----------------------------------------------
@@ -15,3 +13,24 @@ addr2line (cmplog-only crashes): parse_magic:130/134, gate main:209
                                  -> absent from control run
 
 Result: input-to-state reaches a ~2^-32 gate blind mutation cannot.
+
+[2026-12-10] ARCH-05 forkserver (own protocol, SanCov mode)
+------------------------------------------------------------
+Setup   : target_hard_cov (afl-c++ ASAN + darwin_forkserver stub), 12 threads,
+          SanCov mode, seed_hard.bin, --timeout 30
+Protocol: own 4-byte handshake on fds 250/251 (NOT AFL's 198/199 — afl-c++
+          embeds its own forkserver on 198/199; collision was the first bug)
+
+
+Throughput (same binary, same 30s):
+  classic (fs off) : 30,421 iters  (~1,010/s)
+  forkserver       : 68,013 iters  (~2,270/s)   -> 2.24x
+Both: bugs=5, edges~87  (correctness preserved)
+
+Note: 2.2x is modest because target_hard is cheap — iostream prints + per-iter
+      input-file write dominate each exec, so removing execve/linker/libc/ASAN
+      init only saves so much. Win scales with target init weight; heavy-init
+      and library targets gain far more.
+
+BUG-18 (-O2 multicore heap heisenbug): retest pending. Expected resolved -
+      forkserver removes the per-exec fork churn that triggered it.

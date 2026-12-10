@@ -80,14 +80,14 @@ std::vector<Chunk> scanner::analyze(const std::vector<uint8_t>& buffer){
 std::vector<uint8_t> scanner::load_target(const std::string& filename){
     std::ifstream input(filename, std::ios::binary | std::ios::ate);
     if(!input.is_open()){
-        std::cerr << "[-] Failed to open file: " << filename << std::endl;
+        std::cerr << "[!] Failed to open file: " << filename << std::endl;
         return {};
     }
     size_t size = input.tellg();
 
     const std::streamsize MAX_SIZE = 50 * 1024 * 1024; //limit file size to 50MB for safety
     if (size > MAX_SIZE || size <= 0) {
-        std::cerr << "[-] File is too big:" << size << " bytes" << std::endl;
+        std::cerr << "[!] File is too big:" << size << " bytes" << std::endl;
         return {};
     }
 

@@ -38,6 +38,7 @@
 #include <chrono>
 #include <sstream>
 #include <random>
+#include <unordered_map>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/wait.h>
@@ -45,7 +46,7 @@
 #include <sys/resource.h>
 #include <signal.h>
 #include <limits.h>
-#include <unordered_map>
+#include <poll.h>
 
 #include "mutate.hpp"
 #include "seed_scanner.hpp"
@@ -55,6 +56,7 @@
 #include "stall_detector.hpp"
 #include "solver_bridge.hpp"
 #include "cmplog_fuzzer.hpp"
+#include "darwin_forkserver.hpp"
 
 using namespace std;
 
@@ -70,6 +72,7 @@ static std::mutex g_fork_mtx;
 static std::unordered_map<std::string,int> g_buckets;
 static std::mutex g_bucket_mtx;
 static std::atomic<size_t> g_distinct_bugs{0};
+bool g_use_stdin = false;
 
 
 
@@ -87,6 +90,16 @@ const char* METHOD_NAMES[] = {
     "block_trimming", "block_cloning", "interest_value", "extension_seed"
 };
 const int NUM_METHODS = 13;
+
+
+struct Forkserver {
+    pid_t pid    = -1;      // the warm forkserver process
+    int   ctl_fd = -1;      // we write GO here
+    int   st_fd  = -1;      // we read READY / pid / status here
+    bool  active = false;   // false => fall back to classic run_target
+};
+
+
 
 // ── run_target() ──────────────────────────────────────────────────────────────
 // Fork and execute the target binary with input_file as its argument.
@@ -117,22 +130,33 @@ RunResult run_target(const string& asan_log,
     
 
     if (pid == 0) {
-        
+
+        if (g_use_stdin) {
+            int in = open(input_file.c_str(), O_RDONLY);
+            if (in >= 0) { 
+                dup2(in, STDIN_FILENO); close(in); 
+            }
+        }
+
         setpgid(0, 0);
         int devnull = open("/dev/null", O_WRONLY);
         int errfd   = open(asan_log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (devnull >= 0) { dup2(devnull, STDOUT_FILENO); dup2(devnull, STDERR_FILENO); close(devnull); }
         struct rlimit fl = { 10*1024*1024UL, 10*1024*1024UL }; setrlimit(RLIMIT_FSIZE, &fl);
-        if (errfd   >= 0) { dup2(errfd,   STDERR_FILENO); close(errfd); }
-        // NOTE: RLIMIT_AS removed for QEMU — afl-qemu-trace reserves a huge VA space.
+
+        if (errfd   >= 0) { dup2(errfd, STDERR_FILENO); close(errfd); }
+
         if (mode == CoverageMode::QEMU) {
-            const char* argv[] = { "afl-qemu-trace", target_abs.c_str(), input_file.c_str(), nullptr };
-            execve(g_qemu_abs.c_str(), const_cast<char* const*>(argv), envp);
+            const char* argv_file[]  = { "afl-qemu-trace", target_abs.c_str(), input_file.c_str(), nullptr };
+            const char* argv_stdin[] = { "afl-qemu-trace", target_abs.c_str(), nullptr };
+            execve(g_qemu_abs.c_str(), const_cast<char* const*>(g_use_stdin ? argv_stdin : argv_file), envp);
         } else {
-            const char* argv[] = { target_abs.c_str(), input_file.c_str(), nullptr };
-            execve(target_abs.c_str(), const_cast<char* const*>(argv), envp);
+            const char* argv_file[]  = { target_abs.c_str(), input_file.c_str(), nullptr };
+            const char* argv_stdin[] = { target_abs.c_str(), nullptr };
+            execve(target_abs.c_str(), const_cast<char* const*>(g_use_stdin ? argv_stdin : argv_file), envp);
         }
-        _exit(127);   // execve failed — async-signal-safe, no allocation
+
+        _exit(127);
     }
 
     int status = 0, elapsed = 0; bool timed_out = false;
@@ -148,6 +172,29 @@ RunResult run_target(const string& asan_log,
     int  signum  = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
     bool crashed = WIFSIGNALED(status) && !timed_out;
     return {crashed, new_cov, signum};
+}
+
+void spawn_forkserver(Forkserver& fs, const string& target_abs,
+                      const string& input_file, char* const* envp) {
+    int ctl[2], st[2];
+    if (pipe2(ctl, O_CLOEXEC) || pipe2(st, O_CLOEXEC)) return;
+    pid_t pid;
+    { std::lock_guard<std::mutex> lk(g_fork_mtx); pid = fork(); }
+    if (pid < 0) return;
+    if (pid == 0) {
+        dup2(ctl[0], CTL_FD); dup2(st[1], ST_FD);
+        close(ctl[0]); close(ctl[1]); close(st[0]); close(st[1]);
+        int dn = open("/dev/null", O_WRONLY);
+        if (dn >= 0) { dup2(dn, STDOUT_FILENO); dup2(dn, STDERR_FILENO); close(dn); }
+        const char* argv[] = { target_abs.c_str(), input_file.c_str(), nullptr };
+        execve(target_abs.c_str(), const_cast<char* const*>(argv), envp);
+        _exit(127);
+    }
+    close(ctl[0]); close(st[1]);
+    fs.pid = pid; fs.ctl_fd = ctl[1]; fs.st_fd = st[0];
+    uint32_t hello = 0;
+    int rc = rd(fs.st_fd, &hello, 4);
+    if (rc == 1 && hello == MSG_READY) fs.active = true;
 }
 
 
@@ -166,7 +213,21 @@ static std::string which(const char* name){
 
 
 
-
+RunResult run_one(Forkserver& fs, CoverageTracker& cov) {
+    cov.clear_map();
+    uint32_t go = MSG_GO;
+    if (wr(fs.ctl_fd, &go, 4) != 1) { fs.active = false; return {false,false,0}; }
+    uint32_t cpid = 0;
+    if (rd(fs.st_fd, &cpid, 4) != 1) { fs.active = false; return {false,false,0}; }
+    struct pollfd pfd = { fs.st_fd, POLLIN, 0 };
+    bool timed_out = false;
+    if (poll(&pfd, 1, 2000) == 0) { kill((pid_t)cpid, SIGKILL); timed_out = true; }
+    uint32_t status = 0;
+    if (rd(fs.st_fd, &status, 4) != 1) { fs.active = false; return {false,false,0}; }
+    bool new_cov = cov.has_new_coverage();
+    int  signum  = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+    return { WIFSIGNALED(status) && !timed_out, new_cov, signum };
+}
 
 
 
@@ -242,8 +303,8 @@ void fuzzer_worker(int           id,
                    vector<uint8_t> seed_buffer,   // kept as fallback
                    vector<Chunk> base_zones,
                    string        working_dir,
-                   CoverageMode  mode)
-{
+                   CoverageMode  mode){
+
     generator gen;
     mt19937   rng{random_device{}()};
     string thread_input = working_dir + "/input_t" + to_string(id) + ".bin";
@@ -276,6 +337,15 @@ void fuzzer_worker(int           id,
     envp.push_back(asan_env.data());
     if (use_cmplog) envp.push_back(cmp_env.data());
     envp.push_back(nullptr);
+
+    string dlog_env = "DARWIN_ASAN_LOG=" + asan_log;
+    envp.insert(envp.end()-1, dlog_env.data());   // before the trailing nullptr
+
+    Forkserver fs;
+    bool fs_ok = (mode == CoverageMode::SANCOV) && !g_use_stdin;   // see gating note
+    //bool fs_ok = false;
+    if (fs_ok) spawn_forkserver(fs, g_target, thread_input, envp.data());
+
 
     while (!should_stop) {
 
@@ -322,7 +392,8 @@ void fuzzer_worker(int           id,
 
         // ── Run target + collect coverage ─────────────────────────────────────
         // Run with this worker's own tracker and prebuilt environment.
-        RunResult r = run_target(asan_log, g_target, thread_input, mode, cov, envp.data());
+        RunResult r = fs.active ? run_one(fs, cov)
+                    : run_target(asan_log, g_target, thread_input, mode, cov, envp.data());
 
         auto handle_crash = [&](long long iters, int method, int sig) {
             std::string report;
@@ -420,6 +491,7 @@ void fuzzer_worker(int           id,
 
     // Release this worker's shared-memory segment.
     if (mode != CoverageMode::NONE) cov.cleanup();
+    if (fs.active) { close(fs.ctl_fd); close(fs.st_fd); if (fs.pid > 0) kill(fs.pid, SIGKILL); }
 }
 
 // ── print_summary() ───────────────────────────────────────────────────────────
@@ -454,11 +526,12 @@ Config parse_args(int argc, char** argv) {
         else if (arg == "--timeout"   && i+1 < argc) cfg.timeout_sec    = stoi(argv[++i]);
         else if (arg == "--solver-timeout" && i+1 < argc) cfg.solver_timeout = stoi(argv[++i]);
         else if (arg == "--threads" || arg == "-j") { cfg.threads = atoi(argv[++i]); }
+        else if (arg == "--cmplog") { g_cmplog_bin = argv[++i]; }
+        else if (arg == "--stdin") { g_use_stdin = true; }
         else if (arg == "--mode"      && i+1 < argc) {
-            string m = argv[++i];
+            std::string m = argv[++i];
             cfg.mode = (m == "sancov") ? CoverageMode::SANCOV : CoverageMode::QEMU;
         }
-        else if (arg == "--cmplog") { g_cmplog_bin = argv[++i]; } 
     }
     if (cfg.target.empty() || cfg.seed.empty() || cfg.output_dir.empty()) {
         cerr << "Usage: ./fuzzer --target <bin> --seed <file> --output <dir>\n"
