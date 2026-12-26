@@ -13,7 +13,7 @@ It's a study build of the modern greybox-fuzzing stack - AFL-style coverage, Red
 - **Two coverage backends**
   - *SanCov mode* - runs an instrumented binary directly (via `afl-c++` / LLVM-PCGUARD), with AddressSanitizer as the crash oracle. Fast, precise, needs source.
   - *QEMU mode* - wraps an uninstrumented binary in `afl-qemu-trace` for black-box coverage. No source required.
-- **Zone-aware mutation** - a seed scanner classifies input bytes into structural zones (header / numeric / text / data), and 13 mutation strategies (havoc, surgery, interest values, dictionary, endianness, block clone/trim, …) mutate with respect to that structure instead of blindly.
+- **Zone-aware mutation** - a seed scanner classifies input bytes into structural zones (header / numeric / text / data), and 13 mutation strategies (havoc, surgery, interest values, dictionary, endianness, block clone/trim, etc.) mutate with respect to that structure instead of blindly.
 - **AFL-style shared-memory coverage** - a 64 KB edge bitmap, one per worker thread, so parallel workers never race on the map.
 - **Crash deduplication & triage** - crashes are bucketed by an ASAN-derived signature: bug class + access type + the top normalized stack frames (module+offset, stable under PIE with `symbolize=0`). Hundreds of raw crashes collapse to the handful of *distinct* bugs behind them.
 - **CMPLOG / input-to-state** - a self-contained `trace-cmp` runtime captures comparison operands at runtime and splices the compared-against constants back into the input at the matching offsets, defeating magic-value and checksum gates that blind mutation cannot guess.
